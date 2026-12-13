@@ -209,7 +209,7 @@ current measured performance.
 | ID | Status | Deliverable / acceptance |
 |---|---|---|
 | CT-00a | [~] | Audio clock: expose actual capture sample rate; use it for pitch, FFT and resampling; request unprocessed music input on web and native where supported. Verify 44.1/48 kHz, no semitone-scale frequency bias. |
-| CT-00b | [~] | Exact sample-hop scheduler, independent of callback partition; preserve first/last samples and handle discontinuities, start/stop, device change. Verify identical frames/timestamps for variable chunk sizes and no stale session results. |
+| CT-00b | [~] | Exact sample-hop scheduler and capture/model session isolation implemented; callback partition, cancellation, restart, device replacement and stale-result regressions verified locally. Explicit discontinuity/tail coverage and arbitrary PCM byte alignment remain open; see evidence below. |
 | CT-00c | [~] | Band-limited resampling to model rates with streaming continuity, anti-alias and duration/clock tests. |
 | CT-01 | [ ] | Flutter-free timestamped PitchFrame stream: sample index/rate, raw and refined Hz, voicing, confidence, RMS; retain rejected frames and separate display smoothing. Bounded storage and tests. |
 | CT-02 | [ ] | Monophonic note-event segmentation with pYIN/HMM and refined YIN; continuous pitch contour, explicit rest states, uncertain passages, retrospective boundary correction. |
@@ -274,10 +274,56 @@ update README and privacy policy as functionality changes.
 - SampleWindowScheduler provides exclusive sample indices and exact hops
   independent of callback partition; the tuner now uses it, and all initial
   capture blocks reach the transcription buffer. Reset the pitch scheduler,
-  detector and decimator at capture boundaries. Full transcription event
-  clocks, final flush and async session generation guards remain open.
+  detector and decimator at capture boundaries. Async session guards are
+  implemented in the continuation below. Full transcription event clocks
+  and final flush remain open.
 - Halfband retains decimation phase across odd-length callbacks. A general
   rate converter and replacing the remaining linear resampling are still
   open. Regression tests cover rate-contract rejection, chunk partitions,
   reset, and odd halfband input. Hosted CI and physical-device verification
   are pending; no milestone marked complete.
+
+### CT-00 continuation: capture and model session isolation
+
+Implemented in [PR #49](https://github.com/CrispStrobe/CrispTuner/pull/49),
+2026-12-13:
+
+- Flutter-free `CaptureSession` serializes permission, microphone startup,
+  device validation, stop and disposal. Each request owns a generation;
+  cancellation rejects old callbacks before asynchronous platform cleanup.
+  Accept initial audio during startup, clean a partially opened microphone
+  on failure, and retry failed cleanup before opening another stream.
+- A pending start is cancellable from the microphone button. Pause/resume
+  includes starts still awaiting permission or platform startup. Validate
+  a selected device after permission; if it vanished, use the default input.
+  Stop and failed startup clear pitch, FFT, sample windows and live note data.
+  Long status messages wrap within the available width.
+- Flutter-free `TranscriptionSession` serializes backend ownership and
+  retains the user's mode selection across capture stops. A backend runs
+  only when mode and capture are requested. Capture restart resets its note
+  tracker through stop/start. Late success and error callbacks cannot update
+  or disable another capture/model, and disabling during model startup is
+  respected. Page disposal now releases model workers as well as audio.
+- Fix the missing `SampleWindowScheduler` export used by the app. No new
+  runtime/model dependency, recording, storage or network behavior is added.
+
+Regression evidence:
+
+- `test/audio_clock_test.dart`: 4 tests for rate rejection, exact sample
+  windows, reset and streaming halfband phase.
+- `test/capture_session_test.dart`: 14 tests covering delayed permission,
+  startup, device enumeration and stop; stale callbacks; first audio;
+  failure recovery; device fallback; disposal ordering.
+- `test/transcription_session_test.dart`: 17 tests covering delayed startup,
+  capture restart, backend replacement, current/stale inference failures,
+  busy inference, shutdown failures and disposal.
+- `test/session_lifecycle_ui_test.dart`: 7 tests through the running Flutter
+  app, including stop during permission, pause during startup, stale model
+  success/error after restart, disable during startup, failed-start pitch
+  reset and disposal with pending startup.
+
+CT-00 remains partial: the native output clock is requested rather than
+independently observed; physical 44.1/48 kHz capture is unqualified; the
+general streaming band-limited converter, explicit discontinuity/tail
+accounting and PCM byte-boundary handling are still open. Full timed events
+and final archival flushing belong to CT-08. CT-01 has not started yet.

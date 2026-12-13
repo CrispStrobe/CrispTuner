@@ -8,12 +8,14 @@ import 'about_screen.dart';
 import 'crispasr_backend.dart';
 import 'audio_service.dart';
 import 'audio_service_stub.dart' as audio;
+import 'capture_session.dart';
 import 'l10n/app_localizations.dart';
 import 'model_store.dart';
 import 'theme.dart';
 import 'transcription.dart';
 import 'transcription_backend.dart';
 import 'transcription_service.dart';
+import 'transcription_session.dart';
 import 'tuner_engine.dart';
 
 void main() {
@@ -57,8 +59,14 @@ class TunerApp extends StatelessWidget {
   /// detection pipeline instead of a microphone.
   final audio.AudioService? audioService;
   final audio.ToneGeneratorService? toneGenerator;
+  final TranscriptionBackend? transcriptionBackend;
 
-  const TunerApp({super.key, this.audioService, this.toneGenerator});
+  const TunerApp({
+    super.key,
+    this.audioService,
+    this.toneGenerator,
+    this.transcriptionBackend,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -87,6 +95,7 @@ class TunerApp extends StatelessWidget {
       home: TunerPage(
         audioService: audioService,
         toneGenerator: toneGenerator,
+        transcriptionBackend: transcriptionBackend,
       ),
     );
   }
@@ -95,8 +104,14 @@ class TunerApp extends StatelessWidget {
 class TunerPage extends StatefulWidget {
   final audio.AudioService? audioService;
   final audio.ToneGeneratorService? toneGenerator;
+  final TranscriptionBackend? transcriptionBackend;
 
-  const TunerPage({super.key, this.audioService, this.toneGenerator});
+  const TunerPage({
+    super.key,
+    this.audioService,
+    this.toneGenerator,
+    this.transcriptionBackend,
+  });
 
   @override
   State<TunerPage> createState() => _TunerPageState();
@@ -105,6 +120,9 @@ class TunerPage extends StatefulWidget {
 class _TunerPageState extends State<TunerPage> with WidgetsBindingObserver {
   late final audio.AudioService _audioService;
   late final audio.ToneGeneratorService _toneGenerator;
+  late final CaptureSession _capture;
+  late final TranscriptionSession _transcriptionSession;
+  bool _disposed = false;
   // The window must match what the rolling buffer feeds it, or the lag
   // search is sized for audio it never sees. Rebuilt whenever the detector
   // setting changes — each engine carries its own scratch buffers and FFT
@@ -178,6 +196,7 @@ class _TunerPageState extends State<TunerPage> with WidgetsBindingObserver {
   /// this, declining a download would leave it showing a model that is not
   /// the one running.
   int _modelPickerGeneration = 0;
+  int _modelSelectionGeneration = 0;
   int _downloadReceived = 0;
   bool _downloadCancelled = false;
 
@@ -187,7 +206,7 @@ class _TunerPageState extends State<TunerPage> with WidgetsBindingObserver {
   final Halfband _decimator = Halfband();
   final RollingWindow _transcriptionWindow =
       RollingWindow(BasicPitchGeometry.windowSamples);
-  bool _transcriptionEnabled = false;
+  bool get _transcriptionEnabled => _transcriptionSession.enabled;
   TranscriptionResult _transcriptionResult = TranscriptionResult.empty;
   int _decimatedSinceInference = 0;
 
@@ -208,7 +227,8 @@ class _TunerPageState extends State<TunerPage> with WidgetsBindingObserver {
   }
 
   TunerStatus _status = TunerStatus.idle;
-  bool _isListening = false;
+  bool get _isListening => _capture.isListening;
+  bool get _captureRequested => _capture.requested;
   bool _wasListeningBeforePause = false;
   Timer? _silenceTimer;
 
@@ -255,21 +275,40 @@ class _TunerPageState extends State<TunerPage> with WidgetsBindingObserver {
     _audioService = widget.audioService ?? AudioService.create();
     _toneGenerator = widget.toneGenerator ?? ToneGeneratorService.create();
     WidgetsBinding.instance.addObserver(this);
-    _audioService.init().then((_) => _refreshInputDevices());
+    _audioService.init().then((_) {
+      if (!_disposed) _refreshInputDevices();
+    });
     _toneGenerator.init();
     // Step 1 of the precedence above. Done before preferences are read, so
     // that `_applyTranscriptionModelPreference` can decline rather than
     // undo.
-    final fromEnv = CrispAsrBackend.fromEnvironment();
-    if (fromEnv != null) {
+    final injected = widget.transcriptionBackend;
+    final fromEnv = injected == null ? CrispAsrBackend.fromEnvironment() : null;
+    if (injected != null) {
+      _transcription = injected;
+      _transcriptionFromEnv = true;
+    } else if (fromEnv != null) {
       _transcription = fromEnv;
       _transcriptionModel = fromEnv.model;
       _transcriptionFromEnv = true;
     }
-    _availableModels = [
+    _availableModels = injected != null ? const [] : [
       for (final model in CrispAsrModel.values)
         if (CrispAsrBackend(model: model).isAvailable) model,
     ];
+    _transcriptionSession = TranscriptionSession(
+      backend: _transcription,
+      onResult: _onTranscriptionResult,
+      onError: _onTranscriptionError,
+      onChanged: () {
+        if (mounted && !_disposed) setState(() {});
+      },
+    );
+    _capture = CaptureSession(
+      service: _audioService,
+      onData: _processAudioData,
+      onChanged: _onCaptureChanged,
+    );
     _loadPreferences();
     _refreshDownloadedModels();
   }
@@ -383,9 +422,13 @@ class _TunerPageState extends State<TunerPage> with WidgetsBindingObserver {
 
   @override
   void dispose() {
-    _stopCapture();
+    _disposed = true;
+    _downloadCancelled = true;
+    // Both controllers invalidate callbacks synchronously, then release
+    // resources after any platform/backend startup still in flight.
+    unawaited(_capture.dispose());
+    unawaited(_transcriptionSession.dispose());
     _toneGenerator.dispose();
-    _audioService.dispose();
     _engine.dispose();
     _settingsRevision.dispose();
     WidgetsBinding.instance.removeObserver(this);
@@ -396,7 +439,7 @@ class _TunerPageState extends State<TunerPage> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused) {
-      _wasListeningBeforePause = _isListening;
+      _wasListeningBeforePause = _captureRequested;
       _stopCapture();
       _stopToneGenerator();
     } else if (state == AppLifecycleState.resumed && _wasListeningBeforePause) {
@@ -407,16 +450,17 @@ class _TunerPageState extends State<TunerPage> with WidgetsBindingObserver {
 
   Future<void> _toggleListening() async {
     if (_isGeneratingTone) _stopToneGenerator();
-    if (_isListening) {
-      _stopCapture();
+    if (_captureRequested) {
+      await _stopCapture();
     } else {
       await _startCapture();
     }
   }
 
   Future<void> _refreshInputDevices() async {
+    if (_disposed) return;
     final devices = await _audioService.listInputDevices();
-    if (mounted) {
+    if (mounted && !_disposed) {
       setState(() {
         _inputDevices = devices;
         // Keep selection if device still exists, otherwise reset
@@ -428,34 +472,42 @@ class _TunerPageState extends State<TunerPage> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _startCapture() async {
-    if (!await _audioService.hasPermission()) {
-      if (mounted) setState(() => _status = TunerStatus.permissionDenied);
-      return;
-    }
-    try {
+  Future<void> _startCapture() {
+    if (_disposed || _captureRequested) return Future<void>.value();
+    _pitchWindows.clear();
+    _pitchEngine = PitchEngine.of(_engine.detectorKind,
+        sampleRate: audio.captureSampleRate.toDouble(),
+        windowSize: pitchWindowSize);
+    _engine.reset();
+    _resetTranscriptionInput();
+    return _capture.start(deviceId: _selectedDeviceId);
+  }
+
+  void _onCaptureChanged() {
+    if (_disposed || !mounted) return;
+    // This also invalidates inference before asynchronous microphone stop
+    // has finished. The selected mode remains enabled across capture stops.
+    unawaited(_transcriptionSession.setCaptureActive(_captureRequested));
+    if (!_captureRequested) {
+      _silenceTimer?.cancel();
       _pitchWindows.clear();
-      _pitchEngine = PitchEngine.of(_engine.detectorKind,
-          sampleRate: audio.captureSampleRate.toDouble(),
-          windowSize: pitchWindowSize);
-      // Refresh device list (labels become available after permission)
-      await _refreshInputDevices();
-      await _audioService.startListening(
-        (data) => _processAudioData(data),
-        deviceId: _selectedDeviceId,
-      );
-    } catch (_) {
-      // Capture can fail if the chosen device vanished or is held by another
-      // app. Report it as unavailable rather than leaving a stuck "Listening".
-      if (mounted) setState(() => _status = TunerStatus.permissionDenied);
-      return;
+      _engine.reset();
+      _resetTranscriptionInput();
     }
-    if (!mounted) return;
     setState(() {
-      _isListening = true;
-      _status = TunerStatus.listening;
+      _status = switch (_capture.status) {
+        CaptureStatus.idle => TunerStatus.idle,
+        CaptureStatus.starting || CaptureStatus.listening =>
+          TunerStatus.listening,
+        CaptureStatus.permissionDenied || CaptureStatus.failed =>
+          TunerStatus.permissionDenied,
+      };
     });
-    _resetSilenceTimer();
+    if (_isListening) {
+      _resetSilenceTimer();
+      // Labels become available once microphone permission is granted.
+      unawaited(_refreshInputDevices());
+    }
   }
 
   /// Switch detector, rebuilding the engine that carries the scratch
@@ -518,28 +570,33 @@ class _TunerPageState extends State<TunerPage> with WidgetsBindingObserver {
       return;
     }
     if (_downloadingModel != null) return; // one download at a time
+    final selection = ++_modelSelectionGeneration;
     String? location;
     if (model != null) {
       location = await _ensureModelDownloaded(model, ask: persist);
-      if (location == null || !mounted) return;
+      if (location == null ||
+          !mounted ||
+          _disposed ||
+          selection != _modelSelectionGeneration) {
+        return;
+      }
     }
-    final wasEnabled = _transcriptionEnabled;
-    if (wasEnabled) await _setTranscriptionEnabled(false);
-    await _transcription.stop();
     final next = model == null
         ? TranscriptionService()
         : CrispAsrBackend(
             model: model, modelPath: location, allowDownload: false);
-    if (!mounted) return;
+    if (!mounted || _disposed) return;
+    _resetTranscriptionInput();
+    // Replacement invalidates old results immediately and serializes
+    // teardown/startup while retaining the user's enabled preference.
+    final replacement = _transcriptionSession.replaceBackend(next);
     setState(() {
       _transcription = next;
       _transcriptionModel = model;
       _transcriptionIssue = _TranscriptionIssue.none;
     });
     if (persist) await _savePreferences();
-    // Only resume automatically if it was already running: switching model
-    // in settings is not a request to start listening for notes.
-    if (wasEnabled) await _setTranscriptionEnabled(true);
+    await replacement;
   }
 
   /// The model's location on this device, downloading it first — after
@@ -688,61 +745,44 @@ class _TunerPageState extends State<TunerPage> with WidgetsBindingObserver {
       return;
     }
 
-    // Null means an inference is already in flight; this window is dropped
-    // rather than queued, so a slow device shows a stale reading instead of
-    // falling further and further behind.
-    final pending = _transcription.transcribe(window);
-    pending?.then((result) {
-      if (mounted && _transcriptionEnabled) {
-        _transcriptionUnchanged =
-            TranscriptionPacing.sameNotes(
-                    result.notes, _transcriptionResult.notes)
-                ? _transcriptionUnchanged + 1
-                : 0;
-        setState(() => _transcriptionResult = result);
-      }
-    }).catchError((Object error) {
-      if (mounted) {
-        setState(() {
-          _transcriptionEnabled = false;
-          _transcriptionResult = TranscriptionResult.empty;
-        });
-      }
-    });
+    // Busy windows remain drop-latest for this live display. The session
+    // controller accepts results only from the current capture and backend.
+    _transcriptionSession.transcribe(window);
   }
 
-  Future<void> _setTranscriptionEnabled(bool enabled) async {
-    if (enabled == _transcriptionEnabled) return;
-    if (enabled) {
-      try {
-        await _transcription.start();
-      } catch (_) {
-        // The usual reason is a model that is not on the device and could
-        // not be fetched — the GGUFs are downloads, not bundled assets, and
-        // the backend returns that as a failed start rather than a throw on
-        // the audio path. Say so: the toggle flipping back with no
-        // explanation is the stall this is here to avoid.
-        if (mounted) {
-          setState(() {
-            _transcriptionIssue = _TranscriptionIssue.modelMissing;
-            _transcriptionEnabled = false;
-          });
-        }
-        return;
-      }
-      _decimator.reset();
-      _transcriptionWindow.clear();
-      _decimatedSinceInference = 0;
-    } else {
-      await _transcription.stop();
+  void _onTranscriptionResult(TranscriptionResult result) {
+    if (_disposed || !mounted) return;
+    _transcriptionUnchanged = TranscriptionPacing.sameNotes(
+            result.notes, _transcriptionResult.notes)
+        ? _transcriptionUnchanged + 1
+        : 0;
+    setState(() => _transcriptionResult = result);
+  }
+
+  void _onTranscriptionError(Object error) {
+    if (_disposed || !mounted) return;
+    _resetTranscriptionInput();
+    setState(() => _transcriptionIssue = _TranscriptionIssue.modelMissing);
+  }
+
+  void _resetTranscriptionInput() {
+    _decimator.reset();
+    _transcriptionWindow.clear();
+    _decimatedSinceInference = 0;
+    _transcriptionUnchanged = 0;
+    _transcriptionResult = TranscriptionResult.empty;
+  }
+
+  Future<void> _setTranscriptionEnabled(bool enabled) {
+    if (_disposed || !mounted) return Future<void>.value();
+    if (enabled == _transcriptionEnabled) {
+      return _transcriptionSession.setEnabled(enabled);
     }
-    if (!mounted) return;
+    _resetTranscriptionInput();
     setState(() {
-      _transcriptionEnabled = enabled;
-      _transcriptionResult = TranscriptionResult.empty;
-      _transcriptionUnchanged = 0;
       if (enabled) _transcriptionIssue = _TranscriptionIssue.none;
     });
+    return _transcriptionSession.setEnabled(enabled);
   }
 
   void _resetSilenceTimer() {
@@ -755,6 +795,7 @@ class _TunerPageState extends State<TunerPage> with WidgetsBindingObserver {
   }
 
   void _processAudioData(Uint8List data) {
+    if (_disposed || !_captureRequested) return;
     final samples = _engine.pcmToFloat(data);
     // The model must receive the very first samples too, not only the
     // callbacks that happen to arrive after the tuner window is full.
@@ -798,24 +839,21 @@ class _TunerPageState extends State<TunerPage> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _stopCapture() async {
-    await _audioService.stopListening();
+  Future<void> _stopCapture() {
+    // Logical cancellation precedes platform cleanup: callbacks and pending
+    // inference cannot repopulate either display while stop is awaiting I/O.
+    final stopped = _capture.stop();
     _pitchWindows.clear();
-    _decimator.reset();
-    _transcriptionWindow.clear();
-    _decimatedSinceInference = 0;
+    _resetTranscriptionInput();
     _silenceTimer?.cancel();
-    if (mounted) {
-      setState(() {
-        _isListening = false;
-        _status = TunerStatus.idle;
-      });
+    if (mounted && !_disposed) {
       _engine.reset();
     }
+    return stopped;
   }
 
   void _toggleToneGenerator(String note) {
-    if (_isListening) _stopCapture();
+    if (_captureRequested) _stopCapture();
     if (_currentlyPlayingNote == note) {
       _stopToneGenerator();
     } else {
@@ -1240,11 +1278,13 @@ class _TunerPageState extends State<TunerPage> with WidgetsBindingObserver {
             ),
           ),
           const SizedBox(width: 12),
-          ExcludeSemantics(
-            child: Text(statusText,
-                style: TextStyle(
-                    fontSize: 16 * scaleFactor,
-                    color: _statusColor(palette))),
+          Flexible(
+            child: ExcludeSemantics(
+              child: Text(statusText,
+                  style: TextStyle(
+                      fontSize: 16 * scaleFactor,
+                      color: _statusColor(palette))),
+            ),
           ),
         ],
       ),
@@ -1581,7 +1621,7 @@ class _TunerPageState extends State<TunerPage> with WidgetsBindingObserver {
   }
 
   Widget _buildSettings(AppLocalizations l10n, TunerPalette palette) {
-    final bool isActionDisabled = _isListening || _isGeneratingTone;
+    final bool isActionDisabled = _captureRequested || _isGeneratingTone;
     final tunings = tuningsFor(_engine.selectedInstrument);
     final textStyle = TextStyle(fontSize: 14, color: palette.textPrimary);
 
@@ -2048,11 +2088,11 @@ class _TunerPageState extends State<TunerPage> with WidgetsBindingObserver {
 
   Widget _buildMicButton(AppLocalizations l10n, TunerPalette palette) {
     return Tooltip(
-      message: _isListening ? l10n.stopTuningButton : l10n.startTuningButton,
+      message: _captureRequested ? l10n.stopTuningButton : l10n.startTuningButton,
       child: ElevatedButton(
         onPressed: _toggleListening,
         style: ElevatedButton.styleFrom(
-          backgroundColor: _isListening ? palette.offPitch : palette.accent,
+          backgroundColor: _captureRequested ? palette.offPitch : palette.accent,
           foregroundColor: Colors.white,
           shape: const CircleBorder(),
           padding: EdgeInsets.zero,
@@ -2061,7 +2101,7 @@ class _TunerPageState extends State<TunerPage> with WidgetsBindingObserver {
           elevation: 2,
         ),
         child: Icon(
-          _isListening ? Icons.mic_off : Icons.mic,
+          _captureRequested ? Icons.mic_off : Icons.mic,
           size: 32,
           color: Colors.white,
         ),

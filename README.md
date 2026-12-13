@@ -80,11 +80,25 @@ imports **no Flutter whatsoever**, so it runs under a plain `dart run`.
 implementation.
 
 Audio pipeline: PCM16 @ 44.1 kHz → `Float64List` → a 4096-sample
-`RollingWindow` → YIN → median filter → nearest-note match against the
-tempered targets → cents. The window accumulates across callbacks, so the
-analysis size no longer depends on whatever chunk size the platform happens to
-deliver. In parallel, a Hann-windowed 2048-point FFT over the most recent
-samples feeds the spectrum display, throttled to ~20 fps.
+`SampleWindowScheduler` with exact 1024-sample hops → the selected detector →
+period refinement → median filter → nearest-note match against the tempered
+targets → cents. Frames and sample indices are independent of callback
+partition, and transcription receives the first audio block too. In parallel,
+a Hann-windowed 2048-point FFT over the most recent samples feeds the spectrum
+display, throttled to ~20 fps. Browser capture requests and verifies a 44.1 kHz
+AudioContext, and both capture implementations request disabled speech
+processing. Native delivered-rate and physical-device qualification remain
+open in CT-00.
+
+`CaptureSession` and `TranscriptionSession` own asynchronous microphone and
+model lifecycles without a Flutter dependency. Stopping, pausing, replacing a
+backend or disposing the page invalidates old callbacks immediately, while
+platform cleanup and startup run in order. The microphone button can cancel a
+pending permission/start request. An unplugged selected microphone falls back
+to the default input. The chord-mode selection survives capture stops, but its
+worker runs only while capture is requested; restarting resets the worker's
+note history. This remains a live display, without an archival event stream or
+recording.
 
 ## Running locally
 
