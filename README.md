@@ -16,8 +16,8 @@ and the web.
 - **Six historical temperaments** — equal, Pythagorean, quarter-comma
   meantone, Werckmeister III, Kirnberger III, Vallotti — in any key, with a
   live readout of how far the current note sits from equal temperament.
-- **Real-time pitch detection** — YIN over a 4096-sample rolling window, with a
-  5-sample median filter so the reading stays steady instead of jittering.
+- **Real-time pitch detection** — FFT-YIN by default, with MPM, SWIPE′ and
+  pYIN note-state alternatives, period refinement and a 5-sample median filter.
 - **Cent-accurate tuning meter** — in-tune / too sharp / too flat, with the
   exact deviation in cents.
 - **Live visualisations** — pitch-history graph and frequency spectrum.
@@ -60,7 +60,7 @@ Policy: [`web/privacy.html`](web/privacy.html) → https://crisptuner.vercel.app
 
 | Piece | Package |
 |---|---|
-| Pitch detection (YIN) | `pitch_detector_dart`, 4096-sample window |
+| Pitch detection | Pure-Dart FFT-YIN / MPM / SWIPE′ / pYIN, 4096-sample window |
 | FFT / spectrum | `fftea` |
 | Microphone capture (mobile/desktop) | `record` |
 | Reference tone output | `flutter_pcm_sound` |
@@ -80,11 +80,25 @@ imports **no Flutter whatsoever**, so it runs under a plain `dart run`.
 implementation.
 
 Audio pipeline: PCM16 @ 44.1 kHz → `Float64List` → a 4096-sample
-`RollingWindow` → YIN → median filter → nearest-note match against the
-tempered targets → cents. The window accumulates across callbacks, so the
-analysis size no longer depends on whatever chunk size the platform happens to
-deliver. In parallel, a Hann-windowed 2048-point FFT over the most recent
-samples feeds the spectrum display, throttled to ~20 fps.
+`SampleWindowScheduler` with exact 1024-sample hops → the selected detector →
+period refinement → median filter → nearest-note match against the tempered
+targets → cents. Frames and sample indices are independent of callback
+partition, and transcription receives the first audio block too. In parallel,
+a Hann-windowed 2048-point FFT over the most recent samples feeds the spectrum
+display, throttled to ~20 fps. Browser capture requests and verifies a 44.1 kHz
+AudioContext, and both capture implementations request disabled speech
+processing. Native delivered-rate and physical-device qualification remain
+open in CT-00.
+
+`CaptureSession` and `TranscriptionSession` own asynchronous microphone and
+model lifecycles without a Flutter dependency. Stopping, pausing, replacing a
+backend or disposing the page invalidates old callbacks immediately, while
+platform cleanup and startup run in order. The microphone button can cancel a
+pending permission/start request. An unplugged selected microphone falls back
+to the default input. The chord-mode selection survives capture stops, but its
+worker runs only while capture is requested; restarting resets the worker's
+note history. This remains a live display, without an archival event stream or
+recording.
 
 ## Running locally
 
@@ -197,3 +211,10 @@ MIT — see [LICENSE](LICENSE).
 
 - YIN pitch detection algorithm by Alain de Cheveigné
 - FFT implementation by the `fftea` package authors
+
+## Roadmap
+
+See [PLAN.md](PLAN.md#practice-studio-roadmap-ct-00ct-14) for the offline
+Practice Studio roadmap and [bench/REPORT.md](bench/REPORT.md) for measured
+pitch and transcription results. Practice recording and score assessment
+are planned, not current features.

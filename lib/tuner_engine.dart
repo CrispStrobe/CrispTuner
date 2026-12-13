@@ -26,6 +26,7 @@ export 'tuner_core.dart'
         PitchTable,
         PitchSmoother,
         RollingWindow,
+        SampleWindowScheduler,
         pitchWindowSize;
 export 'tunings.dart';
 

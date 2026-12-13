@@ -125,6 +125,7 @@ class Halfband {
   final Float64List _taps;
   final Float64List _history;
   int _historyIndex = 0;
+  bool _pendingOdd = false;
 
   Halfband({int taps = 31})
       : _taps = Float64List(taps),
@@ -148,12 +149,13 @@ class Halfband {
   /// Filter and decimate by two. Keeps filter state across calls so a
   /// streamed signal has no discontinuity at block boundaries.
   Float64List process(List<double> input) {
-    final out = Float64List(input.length ~/ 2);
+    final out = Float64List((input.length + (_pendingOdd ? 1 : 0)) ~/ 2);
     int written = 0;
     for (int i = 0; i < input.length; i++) {
       _history[_historyIndex] = input[i];
       _historyIndex = (_historyIndex + 1) % _history.length;
-      if (i.isOdd && written < out.length) {
+      _pendingOdd = !_pendingOdd;
+      if (!_pendingOdd) {
         double acc = 0;
         int h = _historyIndex;
         for (int t = 0; t < _taps.length; t++) {
@@ -171,6 +173,7 @@ class Halfband {
       _history[i] = 0;
     }
     _historyIndex = 0;
+    _pendingOdd = false;
   }
 }
 
