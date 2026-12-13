@@ -322,6 +322,19 @@ Regression evidence:
   success/error after restart, disable during startup, failed-start pitch
   reset and disposal with pending startup.
 
+Local qualification completed with Flutter 3.47.4 / Dart 3.13.3:
+
+| Check | Result and scope |
+|---|---|
+| Flutter analysis | Passed; final `dart analyze lib test` reports no issues. |
+| `flutter test --no-pub -x golden -x preview` | 310 passed, 2 skipped. The skips require `CRISPTUNER_CRISPASR_LIB` for native model integration; macOS goldens are a separate hosted gate. |
+| `flutter build web --no-pub --release` | Passed for the default JavaScript release. Flutter WebAssembly and optional CrispASR WASM asset packaging are not qualified by this build. |
+| Benchmark copy synchronization | Passed, no drift from the app's Flutter-free core. |
+| Benchmark analysis and unit suite (Dart 3.14.3) | No analyzer issues; 30 tests passed. |
+
+The hosted CI matrix remains pending; these are local verification results,
+not evidence of completed platform builds or physical microphone acceptance.
+
 CT-00 remains partial: the native output clock is requested rather than
 independently observed; physical 44.1/48 kHz capture is unqualified; the
 general streaming band-limited converter, explicit discontinuity/tail
