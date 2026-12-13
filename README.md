@@ -16,8 +16,8 @@ and the web.
 - **Six historical temperaments** — equal, Pythagorean, quarter-comma
   meantone, Werckmeister III, Kirnberger III, Vallotti — in any key, with a
   live readout of how far the current note sits from equal temperament.
-- **Real-time pitch detection** — YIN over a 4096-sample rolling window, with a
-  5-sample median filter so the reading stays steady instead of jittering.
+- **Real-time pitch detection** — FFT-YIN by default, with MPM, SWIPE′ and
+  pYIN note-state alternatives, period refinement and a 5-sample median filter.
 - **Cent-accurate tuning meter** — in-tune / too sharp / too flat, with the
   exact deviation in cents.
 - **Live visualisations** — pitch-history graph and frequency spectrum.
@@ -60,7 +60,7 @@ Policy: [`web/privacy.html`](web/privacy.html) → https://crisptuner.vercel.app
 
 | Piece | Package |
 |---|---|
-| Pitch detection (YIN) | `pitch_detector_dart`, 4096-sample window |
+| Pitch detection | Pure-Dart FFT-YIN / MPM / SWIPE′ / pYIN, 4096-sample window |
 | FFT / spectrum | `fftea` |
 | Microphone capture (mobile/desktop) | `record` |
 | Reference tone output | `flutter_pcm_sound` |
@@ -197,3 +197,10 @@ MIT — see [LICENSE](LICENSE).
 
 - YIN pitch detection algorithm by Alain de Cheveigné
 - FFT implementation by the `fftea` package authors
+
+## Roadmap
+
+See [PLAN.md](PLAN.md#practice-studio-roadmap-ct-00ct-14) for the offline
+Practice Studio roadmap and [bench/REPORT.md](bench/REPORT.md) for measured
+pitch and transcription results. Practice recording and score assessment
+are planned, not current features.

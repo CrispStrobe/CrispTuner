@@ -173,11 +173,14 @@ class RollingWindow {
 
   RollingWindow(this.size) : _buffer = Float64List(size);
 
-  void add(List<double> samples) {
-    // Only the newest [size] samples can survive, so skip any excess rather
-    // than writing it and immediately overwriting it.
-    final int from = samples.length > size ? samples.length - size : 0;
-    for (int i = from; i < samples.length; i++) {
+  void add(List<double> samples) => addRange(samples, 0, samples.length);
+
+  /// Append a half-open range without allocating an intermediate slice.
+  void addRange(List<double> samples, int start, int end) {
+    RangeError.checkValidRange(start, end, samples.length);
+    // Only the newest [size] samples can survive, so skip any excess.
+    final int from = end - start > size ? end - size : start;
+    for (int i = from; i < end; i++) {
       _buffer[_head] = samples[i];
       _head = (_head + 1) % size;
       if (_count < size) _count++;
@@ -207,6 +210,52 @@ class RollingWindow {
     _head = 0;
   }
 }
+
+/// Sample-clock scheduling for overlapping analysis windows.
+///
+/// First complete window ends at [windowSize], subsequent windows at exact
+/// [hopSize] intervals. End indices are exclusive, relative to the session.
+/// Large callbacks can contain several windows; small callbacks accumulate
+/// without shifting the clock. Incomplete windows are not zero-padded.
+class SampleWindowScheduler {
+  final int windowSize;
+  final int hopSize;
+  final RollingWindow _rolling;
+  int _received = 0;
+  late int _nextEnd = windowSize;
+
+  SampleWindowScheduler({required this.windowSize, required this.hopSize})
+      : _rolling = RollingWindow(windowSize) {
+    if (windowSize <= 0 || hopSize <= 0) {
+      throw ArgumentError('Window and hop must be positive');
+    }
+  }
+
+  int get samplesReceived => _received;
+
+  void add(List<double> samples,
+      void Function(int endSample, Float64List window) onWindow) {
+    int from = 0;
+    while (from < samples.length) {
+      final take = math.min(samples.length - from, _nextEnd - _received);
+      _rolling.addRange(samples, from, from + take);
+      from += take;
+      _received += take;
+      if (_received == _nextEnd) {
+        final end = _nextEnd;
+        _nextEnd += hopSize;
+        onWindow(end, _rolling.lastN(windowSize));
+      }
+    }
+  }
+
+  void clear() {
+    _rolling.clear();
+    _received = 0;
+    _nextEnd = windowSize;
+  }
+}
+
 
 enum TuningStatus { inTune, sharp, flat, idle }
 

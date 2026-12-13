@@ -42,8 +42,11 @@ class AudioService implements stub.AudioService {
     final stream = await _audioRecorder.startStream(
       RecordConfig(
         encoder: AudioEncoder.pcm16bits,
-        sampleRate: 44100,
+        sampleRate: stub.captureSampleRate,
         numChannels: 1,
+        autoGain: false,
+        echoCancel: false,
+        noiseSuppress: false,
         device: device,
       ),
     );

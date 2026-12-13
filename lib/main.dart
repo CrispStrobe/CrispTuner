@@ -111,15 +111,13 @@ class _TunerPageState extends State<TunerPage> with WidgetsBindingObserver {
   // plan, so switching means a new one rather than a flag.
   PitchEngine _pitchEngine = PitchEngine.of(
     DetectorKind.yin,
-    sampleRate: 44100,
+    sampleRate: audio.captureSampleRate.toDouble(),
     windowSize: pitchWindowSize,
   );
-  final _pitchWindow = RollingWindow(pitchWindowSize);
-
-  /// How much new audio to wait for between analyses. 1024 samples is 23 ms
-  /// at 44.1 kHz — 43 readings a second.
+  // 1024 samples is 23 ms at the canonical 44.1 kHz rate.
   static const int analysisHopSamples = 1024;
-  int _samplesSinceAnalysis = 0;
+  final _pitchWindows = SampleWindowScheduler(
+      windowSize: pitchWindowSize, hopSize: analysisHopSamples);
 
   // --- transcription mode ---------------------------------------------
   //
@@ -436,6 +434,10 @@ class _TunerPageState extends State<TunerPage> with WidgetsBindingObserver {
       return;
     }
     try {
+      _pitchWindows.clear();
+      _pitchEngine = PitchEngine.of(_engine.detectorKind,
+          sampleRate: audio.captureSampleRate.toDouble(),
+          windowSize: pitchWindowSize);
       // Refresh device list (labels become available after permission)
       await _refreshInputDevices();
       await _audioService.startListening(
@@ -463,7 +465,7 @@ class _TunerPageState extends State<TunerPage> with WidgetsBindingObserver {
     _engine.detectorKind = kind;
     _pitchEngine = PitchEngine.of(
       kind,
-      sampleRate: 44100,
+      sampleRate: audio.captureSampleRate.toDouble(),
       windowSize: pitchWindowSize,
     );
   }
@@ -753,38 +755,15 @@ class _TunerPageState extends State<TunerPage> with WidgetsBindingObserver {
   }
 
   void _processAudioData(Uint8List data) {
-    // Accumulate rather than analysing the callback's own buffer: the chunk
-    // size is the platform's choice, and anything smaller than the analysis
-    // window used to be dropped on the floor entirely.
     final samples = _engine.pcmToFloat(data);
-    _pitchWindow.add(samples);
-    if (!_pitchWindow.isFull) return;
-
-    // Analyse at a bounded rate rather than once per callback.
-    //
-    // The callback size is the platform's choice and on the web it is not a
-    // choice at all: an AudioWorklet is handed 128 samples per render quantum
-    // by the Web Audio spec, so this ran a full 4096-sample analysis ~345
-    // times a second. Consecutive analyses that far apart share 97% of their
-    // samples — they are very nearly the same number, recomputed. Measured in
-    // dart2js at the time, that was 1765% of a core for the detector alone,
-    // which a browser cannot do, so the readings queued and the needle lagged.
-    //
-    // Nothing is lost by declining: the reading's content is dominated by a
-    // 93 ms window, so its latency floor is the window, not the hop
-    // (bench/REPORT.md §9). A 1024-sample hop gives 43 readings a second,
-    // which is more than a needle can usefully show.
+    // The model must receive the very first samples too, not only the
+    // callbacks that happen to arrive after the tuner window is full.
     if (_transcriptionEnabled) _feedTranscription(samples);
+    _pitchWindows.add(samples, (_, window) => _analysePitchWindow(window));
+  }
 
-    _samplesSinceAnalysis += samples.length;
-    if (_samplesSinceAnalysis < analysisHopSamples) return;
-    _samplesSinceAnalysis = 0;
-
-    // Pitch detection. This used to be a fire-and-forget Future because the
-    // package's API was asynchronous; the work was always synchronous, and
-    // by FFT it now costs a fraction of one callback (bench/REPORT.md §3.3),
-    // so there is nothing left to defer.
-    final window = _pitchWindow.lastN(pitchWindowSize);
+  void _analysePitchWindow(Float64List window) {
+    // One window per exact hop, irrespective of callback partition.
     final result = _pitchEngine.analyse(window);
     // Then re-scan the lag neighbourhood around what the detector chose,
     // before anything smooths or displays it. 0.548 ms, 2.4% of the frame
@@ -792,7 +771,8 @@ class _TunerPageState extends State<TunerPage> with WidgetsBindingObserver {
     // cents and the needle's jitter down by a fifth without moving a single
     // voicing or octave decision (bench/REPORT.md §38.1). On by default;
     // `refinePitch` returns its input untouched when the setting is off.
-    final refined = _engine.refinePitch(window, result.frequency, 44100);
+    final refined = _engine.refinePitch(
+        window, result.frequency, audio.captureSampleRate.toDouble());
     // The gate and the median live together in the engine: a rejected frame
     // has to clear the smoothing window, or the window goes on averaging
     // over pitches from before the gap.
@@ -813,13 +793,17 @@ class _TunerPageState extends State<TunerPage> with WidgetsBindingObserver {
     final now = DateTime.now();
     if (now.difference(_lastFftUpdate) >= _fftFrameInterval) {
       _lastFftUpdate = now;
-      _engine.computeFFT(_pitchWindow.lastN(TunerEngine.fftSize));
+      _engine.computeFFT(Float64List.sublistView(
+          window, window.length - TunerEngine.fftSize));
     }
   }
 
   Future<void> _stopCapture() async {
     await _audioService.stopListening();
-    _pitchWindow.clear();
+    _pitchWindows.clear();
+    _decimator.reset();
+    _transcriptionWindow.clear();
+    _decimatedSinceInference = 0;
     _silenceTimer?.cancel();
     if (mounted) {
       setState(() {

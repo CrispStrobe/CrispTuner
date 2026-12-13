@@ -10,10 +10,11 @@ export 'audio_service_stub.dart' show AudioInputDevice;
 @JS('AudioContext')
 @staticInterop
 class AudioContext {
-  external factory AudioContext();
+  external factory AudioContext([JSObject? options]);
 }
 
 extension AudioContextExtension on AudioContext {
+  external double get sampleRate;
   external AnalyserNode createAnalyser();
   external MediaStreamAudioSourceNode createMediaStreamSource(web.MediaStream stream);
   external ScriptProcessorNode createScriptProcessor(int bufferSize, int numberOfInputChannels, int numberOfOutputChannels);
@@ -200,18 +201,24 @@ class AudioService implements stub.AudioService {
     _onData = onData;
 
     try {
-      final web.MediaStreamConstraints constraints;
-      if (deviceId != null) {
-        // Build {audio: {deviceId: {exact: "..."}}} constraint
-        final audioConstraint = {'deviceId': {'exact': deviceId}.jsify()}.jsify()!;
-        constraints = web.MediaStreamConstraints(audio: audioConstraint);
-      } else {
-        constraints = web.MediaStreamConstraints(audio: true.toJS);
-      }
+      // Request music input rather than speech enhancement. These are
+      // preferences, not exact constraints, except for the chosen device.
+      final audioConstraint = <String, Object>{
+        'echoCancellation': false,
+        'noiseSuppression': false,
+        'autoGainControl': false,
+        if (deviceId != null) 'deviceId': {'exact': deviceId},
+      }.jsify()!;
+      final constraints = web.MediaStreamConstraints(audio: audioConstraint);
       final mediaDevices = web.window.navigator.mediaDevices;
       _stream = await mediaDevices.getUserMedia(constraints).toDart;
 
-      _audioContext = AudioContext();
+      // Default contexts may run at 48 kHz. Interpreting that PCM at
+      // 44.1 kHz would shift A440 by ~147 cents. Let Web Audio convert the
+      // hardware rate to our canonical rate and verify it before capture.
+      _audioContext = AudioContext(
+          {'sampleRate': stub.captureSampleRate}.jsify()! as JSObject);
+      stub.verifyCaptureSampleRate(_audioContext!.sampleRate);
 
       _microphone = _audioContext!.createMediaStreamSource(_stream!);
 
@@ -222,8 +229,10 @@ class AudioService implements stub.AudioService {
 
       // Fallback to deprecated ScriptProcessorNode
       _startScriptProcessor();
-    } catch (e) {
-      // Failed to start web audio
+    } catch (_) {
+      // Do not leak a microphone or claim to listen on failed startup.
+      await stopListening();
+      rethrow;
     }
   }
 
@@ -254,7 +263,13 @@ class AudioService implements stub.AudioService {
 
       return true;
     } catch (_) {
-      // AudioWorklet not supported, will fall back to ScriptProcessorNode
+      // Disarm a partially constructed worklet before falling back.
+      final node = _workletNode;
+      _workletNode = null;
+      if (node != null) {
+        node.port.onmessage = null;
+        node.disconnect();
+      }
       return false;
     }
   }
@@ -293,13 +308,16 @@ class AudioService implements stub.AudioService {
 
   @override
   Future<void> stopListening() async {
+    _onData = null;
     try {
       if (_workletNode != null) {
+        _workletNode!.port.onmessage = null;
         _workletNode!.disconnect();
         _workletNode = null;
       }
 
       if (_scriptProcessor != null) {
+        _scriptProcessor!.onaudioprocess = null;
         _scriptProcessor!.disconnect();
         _scriptProcessor = null;
       }

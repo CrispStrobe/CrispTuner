@@ -1,6 +1,18 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+/// Canonical PCM16 mono rate delivered to the analysis pipeline.
+/// The platform must convert hardware rates (such as 48 kHz) to this rate;
+/// never silently reinterpret a stream at a different clock.
+const int captureSampleRate = 44100;
+
+/// Reject a platform that cannot provide the requested analysis clock.
+void verifyCaptureSampleRate(num actual) {
+  if (actual != captureSampleRate) {
+    throw StateError('Expected $captureSampleRate Hz PCM, got $actual Hz');
+  }
+}
+
 /// Describes an available audio input device.
 class AudioInputDevice {
   final String id;
@@ -33,6 +45,7 @@ abstract class AudioService {
   Future<List<AudioInputDevice>> listInputDevices();
 
   /// Start listening for audio data.
+  /// Delivers little-endian PCM16 mono at [captureSampleRate].
   /// If [deviceId] is provided, use that specific input device.
   Future<void> startListening(Function(Uint8List) onData, {String? deviceId});
 

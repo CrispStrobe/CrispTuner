@@ -208,9 +208,9 @@ current measured performance.
 
 | ID | Status | Deliverable / acceptance |
 |---|---|---|
-| CT-00a | [ ] | Audio clock: expose actual capture sample rate; use it for pitch, FFT and resampling; request unprocessed music input on web and native where supported. Verify 44.1/48 kHz, no semitone-scale frequency bias. |
-| CT-00b | [ ] | Exact sample-hop scheduler, independent of callback partition; preserve first/last samples and handle discontinuities, start/stop, device change. Verify identical frames/timestamps for variable chunk sizes and no stale session results. |
-| CT-00c | [ ] | Band-limited resampling to model rates with streaming continuity, anti-alias and duration/clock tests. |
+| CT-00a | [~] | Audio clock: expose actual capture sample rate; use it for pitch, FFT and resampling; request unprocessed music input on web and native where supported. Verify 44.1/48 kHz, no semitone-scale frequency bias. |
+| CT-00b | [~] | Exact sample-hop scheduler, independent of callback partition; preserve first/last samples and handle discontinuities, start/stop, device change. Verify identical frames/timestamps for variable chunk sizes and no stale session results. |
+| CT-00c | [~] | Band-limited resampling to model rates with streaming continuity, anti-alias and duration/clock tests. |
 | CT-01 | [ ] | Flutter-free timestamped PitchFrame stream: sample index/rate, raw and refined Hz, voicing, confidence, RMS; retain rejected frames and separate display smoothing. Bounded storage and tests. |
 | CT-02 | [ ] | Monophonic note-event segmentation with pYIN/HMM and refined YIN; continuous pitch contour, explicit rest states, uncertain passages, retrospective boundary correction. |
 | CT-03 | [ ] | Bow attack and repeated-note segmentation: adaptive spectral flux/energy and periodicity, legato vs rearticulation; compare Basic Pitch onset head as optional evidence. |
@@ -262,3 +262,22 @@ monophonic practice path; complete the exercise/score workflow
 benchmark experiments. Preserve existing tuning/transcription behavior.
 Update this table with exact evidence and links when each slice lands;
 update README and privacy policy as functionality changes.
+
+### CT-00 first implementation slice
+
+- Request and verify the canonical 44.1 kHz Web Audio context before PCM
+  callbacks. On 48 kHz hardware Web Audio performs the rate conversion;
+  if the context cannot supply 44.1 kHz, reject startup instead of reporting
+  incorrect pitches. Native capture requests the same PCM output contract.
+  Request disabled speech processing on both platforms. This does not yet
+  establish native hardware behavior or physical browser compatibility.
+- SampleWindowScheduler provides exclusive sample indices and exact hops
+  independent of callback partition; the tuner now uses it, and all initial
+  capture blocks reach the transcription buffer. Reset the pitch scheduler,
+  detector and decimator at capture boundaries. Full transcription event
+  clocks, final flush and async session generation guards remain open.
+- Halfband retains decimation phase across odd-length callbacks. A general
+  rate converter and replacing the remaining linear resampling are still
+  open. Regression tests cover rate-contract rejection, chunk partitions,
+  reset, and odd halfband input. Hosted CI and physical-device verification
+  are pending; no milestone marked complete.
