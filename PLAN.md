@@ -137,3 +137,128 @@
 - [x] Write widget tests (14 tests)
 - [x] Pass `flutter analyze` with 0 warnings/errors
 - [x] Remaining items in Priority 1-5 above (all completed)
+
+---
+
+# Practice Studio roadmap (CT-00–CT-14)
+
+Added 2026-12-13. This is the forward roadmap; the audit above records
+earlier work. The product becomes a tuner **and** an offline instrument
+practice assistant, initially for solo cello, without regressing the existing
+tuner or live sounding-note display. Use the existing Flutter app and
+Flutter-free Dart core; do not make a native library or model download a
+prerequisite for monophonic practice.
+
+## Evidence and design decisions
+
+- The app already ships FFT-YIN (default), MPM, SWIPE′, greedy pYIN with a
+  note-state HMM, overlap-correlation refinement, historical temperaments
+  and Basic Pitch; optional CrispASR supplies five transcription backends.
+  See [bench/REPORT.md](bench/REPORT.md), especially §§11, 13.1, 27,
+  32, 37.3, 38 and 39. The README's old package-level YIN description
+  is not the current implementation.
+- On the selected steady MUSERC cello takes with reliable labels the
+  historical YIN pipeline names 100% of reported notes, with 99.7% frame
+  coverage, zero octave errors and 0.44-cent p90 needle jitter. These are
+  **not** independent absolute-F0 accuracy results. MUSERC covers few
+  pitches and two performers; its sensor calibration residuals (6.2 and
+  12.1 cents) cannot establish sub-five-cent measurement accuracy.
+- On GuitarSet held notes, overlap refinement reduced median absolute
+  error from 2.45 to 2.05 cents, p90 from 7.70 to 6.45; the streaming
+  pYIN note-state option improved held-note accuracy to 89.2% but delayed
+  the first correct reading and did not improve every metric. Keep refined
+  YIN as the tuner default. The five-frame median costs ~9% of cello
+  vibrato excursion and ~32 ms relative tracking delay in the historical
+  benchmark; retain an unsmoothed refined contour for analysis.
+- Do not use quantized note output as a measured frequency: nominal-note
+  references can make quantized output appear artificially perfect.
+  Separate pitch measurement uncertainty, actual played pitch, nearest
+  note, expected score note, and intonation relative to that expected
+  target. Never snap a wrong performance to its expected note.
+- The current TranscriptionResult describes only the notes sounding near
+  the end of a window; its onset field is activation, not time.
+  CrispASR NoteEvent has relative onset/offset times, but notesInTail()
+  discards them. Adaptive live inference intervals and dropped busy
+  windows are appropriate for the display, not an archival event stream.
+- Use three modes: instant tuner (unchanged), live sounding-note display
+  (unchanged), and opt-in Practice Studio (free playing or reference score).
+  Practice analysis must run locally. Store derived data locally only
+  with consent; optional raw-audio recording must be explicit, bounded,
+  deletable, and documented in privacy text before release. No analytics.
+- Keep production code and model weights commercially usable under
+  MIT/BSD/Apache-2.0 or another explicitly approved permissive license.
+  Audit code, exact weights, upstream notices and dataset usage separately;
+  research-only/NC inputs must not enter the shipped path. SwiftF0 is an
+  experiment, not a dependency, until weight rights and runtime parity
+  are established. Prefer the existing pure-Dart ONNX runtime first.
+- Keep measurement time (sample indices and actual capture rate) distinct
+  from callback wall time and UI display time. Separate causal feedback
+  from retrospective, optionally noncausal analysis. Make discontinuities,
+  missing evidence and uncertain notes explicit. Do not silently drop
+  audio or fabricate timestamps. Preserve pitch across temperament choices;
+  assess against calibrated A4, temperament, or open-string/interval
+  targets selected by the player. Begin with equal temperament.
+
+## Roadmap and acceptance
+
+Status legend: [ ] planned; [~] in progress or partial; [x] implemented and
+verified within stated scope. Physical-device and hosted CI evidence are
+tracked separately. All targets below are proposed acceptance gates, not
+current measured performance.
+
+| ID | Status | Deliverable / acceptance |
+|---|---|---|
+| CT-00a | [ ] | Audio clock: expose actual capture sample rate; use it for pitch, FFT and resampling; request unprocessed music input on web and native where supported. Verify 44.1/48 kHz, no semitone-scale frequency bias. |
+| CT-00b | [ ] | Exact sample-hop scheduler, independent of callback partition; preserve first/last samples and handle discontinuities, start/stop, device change. Verify identical frames/timestamps for variable chunk sizes and no stale session results. |
+| CT-00c | [ ] | Band-limited resampling to model rates with streaming continuity, anti-alias and duration/clock tests. |
+| CT-01 | [ ] | Flutter-free timestamped PitchFrame stream: sample index/rate, raw and refined Hz, voicing, confidence, RMS; retain rejected frames and separate display smoothing. Bounded storage and tests. |
+| CT-02 | [ ] | Monophonic note-event segmentation with pYIN/HMM and refined YIN; continuous pitch contour, explicit rest states, uncertain passages, retrospective boundary correction. |
+| CT-03 | [ ] | Bow attack and repeated-note segmentation: adaptive spectral flux/energy and periodicity, legato vs rearticulation; compare Basic Pitch onset head as optional evidence. |
+| CT-04 | [ ] | Local practice-session lifecycle, start/stop/pause, cancel, replay and optional opt-in audio recording; bounded queues, session identity and privacy review. |
+| CT-05 | [ ] | Per-note intonation center, robust spread, drift, stable-pitch time, proportion in tolerance, vibrato rate/width where identifiable. Distinguish pitch deviation from model uncertainty; configurable targets. |
+| CT-06 | [ ] | Responsive live/post-session piano roll, cents coloring plus accessible textual labels, detail contour and playback cursor; EN/DE. |
+| CT-07 | [ ] | SwiftF0 experiment (exact version/license audit; runtime compatibility, fixed hop, latency, confidence calibration, comparison against existing DSP); optional CREPE Full/FCPE research arms. Ship only a measured improvement. |
+| CT-08 | [ ] | Preserve full Basic Pitch/CrispASR timed events and activation evidence; sample-clock window stitching/deduplication, final flush and coverage accounting; optional MT3 for polyphony. |
+| CT-09 | [ ] | MIDI and MusicXML import/export; detailed JSON and CSV for continuous measurements. Explicit MIDI quantization/pitch-bend semantics, round-trip fixtures and safe parser bounds. |
+| CT-10 | [ ] | Free transcription to staff notation: meter, tempo, key, rhythm quantization, rests, ties, bass/tenor clefs and manual editing; lossless original timing retained. |
+| CT-11 | [ ] | Reference score alignment: monotonic DP with insertions, deletions, substitutions and tempo drift; wrong-note vs intonation vs rhythmic grading, no score-induced pitch bias. |
+| CT-12 | [ ] | Algorithmically generated cello open strings, first-position scales, intervals, string crossings, repeated bows and sustained-note exercises; extend to other instruments. |
+| CT-13 | [ ] | Opt-in local history and progress, per-note trends, deletion/export; no cloud dependency. |
+| CT-14 | [ ] | Comparative qualification: native/web, physical mobile/desktop microphones, beginner and advanced performers, accessibility, CPU/memory, latency and license notices. |
+
+### Evaluation plan
+
+Reuse bench/bin/cello.dart, cello_vibrato.dart, precision.dart,
+bench/lib/cello_sensor.dart, note_metrics.dart, note_state_hmm.dart,
+and existing GuitarSet, MUSERC and MusicNet comparisons. Add synthetic
+known-F0 cello-like signals and independently measured real recordings
+(including C2/G2; quiet/strong bowing, repeated notes, slides, vibrato,
+missing fundamentals, room noise, clipping, varied instruments/mics).
+Split by performer rather than sorted-file prefix; keep recordings and
+restricted data outside the repository. Measure steady vs attack separately,
+report coverage, false alarms, gross/octave errors and confidence; report
+both note-only F1 and onset+offset F1, timing and pitch errors on matched
+notes, as well as end-to-end live latency and real-time cost. Include
+baseline runs to protect existing tuner behavior.
+
+Initial targets: synthetic clean median error ≤1 cent; independently
+referenced sustained median ≤3 cents and p95 ≤10 cents; octave errors
+≤0.5%; monophonic exercise note F1 ≥95% (50 ms onset / 50 cents,
+also report offsets); median onset error ≤30 ms; repeated-note recall
+≥95% with precision reported; live feedback p95 ≤120 ms (measure on
+physical target hardware); correct pitch and duration at 44.1/48 kHz.
+Do not declare these met on nominal label frequencies, simulator timing,
+or a subset of a single performer. Adjust operating points only with
+published evidence.
+
+### Implementation sequence
+
+Start CT-00 before adding any model or new UI. A 48 kHz browser stream
+interpreted at 44.1 kHz would report 440 Hz as 404.25 Hz (~−147 cents).
+Inspect and verify the actual capture clock, then decouple analysis from
+callback sizes. Build CT-01–CT-06 as an independently useful pure-Dart
+monophonic practice path; complete the exercise/score workflow
+(CT-09–CT-12) before spending effort on optional models, except small
+benchmark experiments. Preserve existing tuning/transcription behavior.
+Update this table with exact evidence and links when each slice lands;
+update README and privacy policy as functionality changes.
