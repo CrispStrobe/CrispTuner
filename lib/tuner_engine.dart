@@ -108,8 +108,10 @@ class TunerEngine extends ChangeNotifier {
       core.noteNameForMidi(midi): midi - 69,
   });
 
+  static const defaultA4Frequency = 440.0;
+
   TunerEngine({
-    double a4Frequency = 440.0,
+    double a4Frequency = defaultA4Frequency,
     Instrument instrument = Instrument.guitar,
     String? tuningId,
     Temperament temperament = Temperament.equal,
@@ -118,7 +120,8 @@ class TunerEngine extends ChangeNotifier {
   })  : _a4Frequency = a4Frequency,
         _selectedInstrument = instrument,
         _tuningId = tuningId ?? tuningsFor(instrument).first.id,
-        _customStrings = List<String>.from(tuningsFor(instrument).first.strings),
+        _customStrings =
+            List<String>.from(tuningsFor(instrument).first.strings),
         _temperament = TemperamentTable(temperament, root: temperamentRoot),
         _historySize = historySize,
         _pitchHistory = QueueList<double>(historySize) {
@@ -246,8 +249,10 @@ class TunerEngine extends ChangeNotifier {
   }
 
   /// Find the closest note to a detected pitch, and record it.
-  NoteDetectionResult detectNote(double detectedPitch) {
-    final result = _pitchTable.nearestNote(detectedPitch);
+  NoteDetectionResult detectNote(double detectedPitch,
+      {int inTuneCents = defaultInTuneCents}) {
+    final result =
+        _pitchTable.nearestNote(detectedPitch, inTuneCents: inTuneCents);
     if (result.isEmpty) return result;
 
     // Update pitch history — bounded by the configured size, not a literal,

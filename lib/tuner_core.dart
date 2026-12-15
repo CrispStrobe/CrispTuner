@@ -158,6 +158,7 @@ class PitchSmoother {
 /// above the low B of a five-string (30.87 Hz), which produced no reading at
 /// all. 4096 samples puts the floor at 21.5 Hz, below the bottom of a piano.
 const int pitchWindowSize = 4096;
+const int practicePitchHopSamples = 1024;
 
 /// A fixed-size rolling window of the most recent samples.
 ///
@@ -321,7 +322,8 @@ class PitchTable {
   ///
   /// The three candidates around the equal-tempered guess are then compared
   /// against the *tempered* targets, which can sit tens of cents off equal.
-  NoteDetectionResult nearestNote(double detectedPitch) {
+  NoteDetectionResult nearestNote(double detectedPitch,
+      {int inTuneCents = defaultInTuneCents}) {
     if (detectedPitch <= 0 ||
         detectedPitch.isNaN ||
         detectedPitch.isInfinite) {
@@ -354,7 +356,7 @@ class PitchTable {
       pitch: detectedPitch,
       cents: bestCents,
       targetFrequency: bestTarget,
-      status: classifyTuning(bestCents),
+      status: classifyTuning(bestCents, inTuneCents: inTuneCents),
     );
   }
 
@@ -365,9 +367,11 @@ class PitchTable {
       };
 }
 
-/// In tune within 5 cents, else sharp or flat.
-TuningStatus classifyTuning(double cents) {
-  if (cents.abs() < 5) return TuningStatus.inTune;
-  if (cents > 5) return TuningStatus.sharp;
-  return TuningStatus.flat;
+const int defaultInTuneCents = 5;
+
+/// In tune at or within the same tolerance on either side of the target.
+TuningStatus classifyTuning(double cents,
+    {int inTuneCents = defaultInTuneCents}) {
+  if (cents.abs() <= inTuneCents) return TuningStatus.inTune;
+  return cents > 0 ? TuningStatus.sharp : TuningStatus.flat;
 }

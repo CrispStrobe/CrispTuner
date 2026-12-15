@@ -9,7 +9,7 @@
 /// algorithm.
 ///
 /// This is the other capability, and it is deliberately a separate mode
-/// rather than another detector. Spotify's Basic Pitch (Gfeller et al.,
+/// rather than another detector. Spotify's Basic Pitch (Bittner et al.,
 /// ICASSP 2022) is a 35.7k-parameter CNN that emits three heads over ~11.6 ms
 /// frames: a 264-bin pitch contour, an 88-bin note activation, and an 88-bin
 /// onset activation. Measured against GuitarSet by the same rules as
@@ -19,8 +19,7 @@
 ///     with a third of the octave errors;
 ///   * it cannot measure cents at all — a median error of 27 cents, against
 ///     YIN's 2.45, because the contour head is a posteriogram on a 33-cent
-///     grid. **So the tuner's needle keeps using YIN.** This mode is for
-///     naming notes, not for tuning them.
+///     grid. Intonation measurements come from the tuner's pitch detector.
 ///   * it is effectively causal: frames with 0–99 ms of audio after them
 ///     score 92.85%, against 94.02% for frames with 1.5 s of padding, so a
 ///     sliding window can display its newest frame rather than waiting out
@@ -42,6 +41,13 @@ import 'tuner_core.dart' show noteNameForMidi;
 class BasicPitchGeometry {
   /// The graph's input length, in samples at [sampleRate].
   static const int windowSamples = 43844;
+
+  /// Keep partial windows aligned to their exclusive end sample.
+  static Float64List padInput(Float64List samples) {
+    if (samples.length == windowSamples) return samples;
+    return Float64List(windowSamples)
+      ..setRange(windowSamples - samples.length, windowSamples, samples);
+  }
 
   /// The model wants 22.05 kHz; the app captures at 44.1.
   static const int sampleRate = 22050;
@@ -96,9 +102,32 @@ class TranscribedNote {
   /// Equal-tempered frequency at A440, for display next to the tuner's own
   /// reading. Deliberately not offered as a tuning target: the model's pitch
   /// resolution is 33 cents (see the library comment).
-  double get nominalFrequency =>
-      440 * math.pow(2, (midi - 69) / 12).toDouble();
+  double get nominalFrequency => 440 * math.pow(2, (midi - 69) / 12).toDouble();
 }
+
+/// Raw Basic Pitch heads in frame-major order, before note decoding.
+typedef BasicPitchActivations = ({
+  Float32List note,
+  Float32List onset,
+  Float32List contour,
+});
+
+typedef BasicPitchNoteHeads = ({Float32List note, Float32List onset});
+
+enum BasicPitchOverlapTrimming {
+  off(null),
+  moderate(.35),
+  strong(.50);
+
+  const BasicPitchOverlapTrimming(this.threshold);
+
+  final double? threshold;
+}
+
+typedef BasicPitchScoreSettings = ({
+  BasicPitchOverlapTrimming overlapTrimming,
+  bool assistAttacks,
+});
 
 /// What one inference produced.
 class TranscriptionResult {
@@ -109,11 +138,50 @@ class TranscriptionResult {
   /// the whole story of whether the mode is usable.
   final Duration elapsed;
 
-  const TranscriptionResult(this.notes, this.elapsed);
+  /// Recognized events with times relative to the start of the input window.
+  final List<NoteEvent> events;
+
+  /// Decoder settings used to produce this window's timed events.
+  final BasicPitchScoreSettings? basicPitchScoreSettings;
+
+  final BasicPitchActivations? activations;
+  final BasicPitchNoteHeads? _noteHeads;
+
+  BasicPitchNoteHeads? get noteHeads => switch (activations) {
+        (:final note, :final onset, contour: _) => (note: note, onset: onset),
+        null => _noteHeads,
+      };
+
+  const TranscriptionResult(this.notes, this.elapsed,
+      {this.events = const [],
+      this.basicPitchScoreSettings,
+      this.activations,
+      BasicPitchNoteHeads? noteHeads})
+      : _noteHeads = noteHeads;
 
   static const empty = TranscriptionResult(<TranscribedNote>[], Duration.zero);
 
   bool get isEmpty => notes.isEmpty;
+}
+
+class NoteEvent {
+  final double onMs;
+  final double offMs;
+  final int midi;
+
+  /// Estimated loudness on the MIDI velocity scale.
+  final int velocity;
+
+  /// General MIDI program, or -1 when the model does not identify instruments.
+  final int program;
+
+  /// Basic Pitch activation at the decoded attack, when the backend exposes it.
+  final ({double note, double onset})? attack;
+
+  const NoteEvent(this.onMs, this.offMs, this.midi, this.velocity,
+      [this.program = -1, this.attack]);
+
+  bool get isPercussion => program == 128;
 }
 
 /// Decimates 44.1 kHz to the 22.05 kHz the model expects.
@@ -136,8 +204,7 @@ class Halfband {
     for (int i = 0; i < taps; i++) {
       final x = i - centre;
       final sinc = x == 0 ? 0.5 : math.sin(math.pi * x * 0.5) / (math.pi * x);
-      final window =
-          0.54 - 0.46 * math.cos(2 * math.pi * i / (taps - 1));
+      final window = 0.54 - 0.46 * math.cos(2 * math.pi * i / (taps - 1));
       _taps[i] = sinc * window;
       sum += _taps[i];
     }
@@ -165,7 +232,9 @@ class Halfband {
         out[written++] = acc;
       }
     }
-    return written == out.length ? out : Float64List.sublistView(out, 0, written);
+    return written == out.length
+        ? out
+        : Float64List.sublistView(out, 0, written);
   }
 
   void reset() {
@@ -224,6 +293,10 @@ class BasicPitchDecoder {
   /// hysteresis off is a value rather than a code path.
   final double sustainThreshold;
 
+  /// Optional higher release threshold when another accepted pitch has
+  /// activation at or above [noteThreshold] in the same frame.
+  final double? overlapSustainThreshold;
+
   /// Onset activation above which a note is called newly struck.
   final double onsetThreshold;
 
@@ -239,6 +312,9 @@ class BasicPitchDecoder {
   /// 0 disables it, which is how this shipped through §18.
   final int minNoteFrames;
 
+  /// Minimum length of a decoded timed event, independent of live debounce.
+  final int minEventFrames;
+
   /// Require the onset head to fire before a note may *start*.
   ///
   /// The model emits an onset posteriogram, and this app computed it on
@@ -249,6 +325,18 @@ class BasicPitchDecoder {
   /// window opens has no onset inside that window, so this can only be safe
   /// while a stream's carry set keeps such notes alive across the boundary.
   final bool requireOnset;
+
+  /// Onset activation required to start a note when [requireOnset] is set.
+  /// Repeat detection continues to use [onsetThreshold].
+  final double startOnsetThreshold;
+
+  /// Optional lower start threshold when both heads support the same pitch
+  /// in the same frame. Overlap trimming still reads the original note head.
+  final double? onsetAssistNoteFloor;
+
+  /// Frames before note activation crosses the start threshold in which
+  /// an onset can qualify the attack.
+  final int onsetLookbackFrames;
 
   /// How many frames at the end of the window to read. The model is
   /// effectively causal (§10.1), so the newest frames are as good as any —
@@ -265,11 +353,25 @@ class BasicPitchDecoder {
   const BasicPitchDecoder({
     this.noteThreshold = 0.5,
     double? sustainThreshold = 0.25,
+    this.overlapSustainThreshold,
     this.onsetThreshold = 0.5,
     this.tailFrames = defaultTailFrames,
     this.minNoteFrames = 0,
+    this.minEventFrames = 6,
     this.requireOnset = false,
-  }) : sustainThreshold = sustainThreshold ?? noteThreshold;
+    double? startOnsetThreshold,
+    this.onsetAssistNoteFloor,
+    this.onsetLookbackFrames = 0,
+  })  : sustainThreshold = sustainThreshold ?? noteThreshold,
+        startOnsetThreshold = startOnsetThreshold ?? onsetThreshold,
+        assert(onsetLookbackFrames >= 0),
+        assert(minEventFrames > 0),
+        assert(onsetAssistNoteFloor == null ||
+            (onsetAssistNoteFloor >= (sustainThreshold ?? noteThreshold) &&
+                onsetAssistNoteFloor <= noteThreshold)),
+        assert(overlapSustainThreshold == null ||
+            (overlapSustainThreshold >= (sustainThreshold ?? noteThreshold) &&
+                overlapSustainThreshold <= noteThreshold));
 
   /// The thresholds with no hysteresis, as this decoder shipped before
   /// [decodeFrames] existed. Kept so the old behaviour stays reachable and
@@ -287,10 +389,10 @@ class BasicPitchDecoder {
   /// [carry] is the set sounding at the end of the previous window, so a
   /// streamed sequence of windows decodes as one signal rather than as
   /// independent fragments. Pass null at the start.
-  List<Set<int>> decodeFrames(Float64List note,
+  List<Set<int>> decodeFrames(List<double> note,
       {int frames = BasicPitchGeometry.frames,
       Set<int>? carry,
-      Float64List? onset}) {
+      List<double>? onset}) {
     const bins = BasicPitchGeometry.noteBins;
     final out = <Set<int>>[];
     final sounding = <int>{...?carry};
@@ -299,11 +401,21 @@ class BasicPitchDecoder {
     // run. Both reset the moment the run breaks.
     final held = List<int>.filled(bins, 0);
     final sawOnset = List<bool>.filled(bins, false);
+    final precedingOnset =
+        requireOnset && onset != null && onsetLookbackFrames > 0
+            ? List<int>.filled(bins, -onsetLookbackFrames - 1)
+            : null;
+    final overlapThreshold = overlapSustainThreshold;
+    final assistFloor = onsetAssistNoteFloor;
 
     for (int f = 0; f < frames; f++) {
       for (int b = 0; b < bins; b++) {
         final midi = BasicPitchGeometry.lowestMidi + b;
         final a = note[f * bins + b];
+        if (precedingOnset != null &&
+            onset![f * bins + b] >= startOnsetThreshold) {
+          precedingOnset[b] = f;
+        }
         if (sounding.contains(midi)) {
           if (a < sustainThreshold) {
             sounding.remove(midi);
@@ -312,13 +424,19 @@ class BasicPitchDecoder {
           }
           continue;
         }
-        if (a < noteThreshold) {
+        if (a < noteThreshold &&
+            !(assistFloor != null &&
+                a >= assistFloor &&
+                onset != null &&
+                onset[f * bins + b] >= startOnsetThreshold)) {
           held[b] = 0;
           sawOnset[b] = false;
           continue;
         }
         held[b]++;
-        if (onset != null && onset[f * bins + b] >= onsetThreshold) {
+        if ((onset != null && onset[f * bins + b] >= startOnsetThreshold) ||
+            (precedingOnset != null &&
+                precedingOnset[b] >= f - onsetLookbackFrames)) {
           sawOnset[b] = true;
         }
         // A rule that cannot be evaluated must not become a rule that always
@@ -328,6 +446,19 @@ class BasicPitchDecoder {
         if (held[b] >= minNoteFrames && onsetOk) {
           sounding.add(midi);
         }
+      }
+      if (overlapThreshold != null &&
+          sounding.length > 1 &&
+          sounding.any((midi) =>
+              note[f * bins + midi - BasicPitchGeometry.lowestMidi] >=
+              noteThreshold)) {
+        sounding.removeWhere((midi) {
+          final bin = midi - BasicPitchGeometry.lowestMidi;
+          if (note[f * bins + bin] >= overlapThreshold) return false;
+          held[bin] = 0;
+          sawOnset[bin] = false;
+          return true;
+        });
       }
       out.add(Set<int>.of(sounding));
     }
@@ -395,13 +526,24 @@ class LiveNoteTracker {
   /// one. Hysteresis makes a single frame decisive in a way it was not
   /// before, and one frame is 11.6 ms — short enough that a borderline note
   /// would flicker on and off between windows.
-  List<TranscribedNote> track(Float64List note, Float64List onset,
-      {int frames = BasicPitchGeometry.frames}) {
+  List<TranscribedNote> track(List<double> note, List<double> onset,
+      {int frames = BasicPitchGeometry.frames,
+      List<NoteEvent>? events,
+      BasicPitchDecoder? eventDecoder}) {
     // The onset head goes in as well as being read for display: with
     // `requireOnset` it decides whether a note may start at all.
-    final seq = decoder.decodeFrames(note,
-        frames: frames, carry: _carry, onset: onset);
+    final seq =
+        decoder.decodeFrames(note, frames: frames, carry: _carry, onset: onset);
     if (seq.isEmpty) return const [];
+    if (events != null) {
+      // The windows overlap. A note at the previous window's tail is not
+      // evidence that it was already sounding at the new window's start.
+      final timedDecoder = eventDecoder ?? decoder;
+      final timeline = _carry.isEmpty && identical(timedDecoder, decoder)
+          ? seq
+          : timedDecoder.decodeFrames(note, frames: frames, onset: onset);
+      _collectEvents(timeline, note, onset, events, timedDecoder);
+    }
     _carry = seq.last;
 
     const bins = BasicPitchGeometry.noteBins;
@@ -432,6 +574,48 @@ class LiveNoteTracker {
     });
     found.sort((a, b) => b.strength.compareTo(a.strength));
     return found;
+  }
+
+  void _collectEvents(List<Set<int>> sequence, List<double> note,
+      List<double> onset, List<NoteEvent> events, BasicPitchDecoder decoder) {
+    final starts = <int, int>{};
+    var previous = <int>{};
+    for (var frame = 0; frame <= sequence.length; frame++) {
+      final current =
+          frame == sequence.length ? const <int>{} : sequence[frame];
+      for (final midi in previous) {
+        final bin = midi - BasicPitchGeometry.lowestMidi;
+        final start = starts[midi]!;
+        // A fresh rise in the onset head can retrigger a note whose sustain
+        // crosses both attacks. Leave enough space for a single attack peak.
+        final retrigger = current.contains(midi) &&
+            frame - start >= 8 &&
+            onset[frame * BasicPitchGeometry.noteBins + bin] >=
+                decoder.onsetThreshold &&
+            onset[(frame - 1) * BasicPitchGeometry.noteBins + bin] <
+                decoder.onsetThreshold;
+        if (current.contains(midi) && !retrigger) continue;
+        starts.remove(midi);
+        if (frame - start >= decoder.minEventFrames) {
+          final strength = note[start * BasicPitchGeometry.noteBins + bin];
+          events.add(NoteEvent(
+            BasicPitchGeometry.frameSeconds(start) * 1000,
+            BasicPitchGeometry.frameSeconds(frame) * 1000,
+            midi,
+            (strength.clamp(0, 1) * 127).round(),
+            -1,
+            (
+              note: strength,
+              onset: onset[start * BasicPitchGeometry.noteBins + bin]
+            ),
+          ));
+        }
+      }
+      for (final midi in current) {
+        starts.putIfAbsent(midi, () => frame);
+      }
+      previous = current;
+    }
   }
 }
 

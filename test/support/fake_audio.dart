@@ -12,6 +12,7 @@ import 'package:flutter_tuner/audio_service_stub.dart';
 class FakeAudioService implements AudioService {
   /// The frequency being "played", in Hz. May be changed while listening.
   double frequency;
+  double noiseAmplitude;
 
   static const int sampleRate = 44100;
   static const int chunkSize = 2048;
@@ -20,7 +21,7 @@ class FakeAudioService implements AudioService {
   int _sampleIndex = 0;
   final _random = math.Random(11);
 
-  FakeAudioService({this.frequency = 110.0});
+  FakeAudioService({this.frequency = 110.0, this.noiseAmplitude = 0.003});
 
   @override
   Future<void> init() async {}
@@ -52,7 +53,7 @@ class FakeAudioService implements AudioService {
         if (partial > sampleRate / 2) break;
         sample += harmonics[h] * math.sin(2 * math.pi * partial * t);
       }
-      sample = sample * 0.35 + (_random.nextDouble() - 0.5) * 0.003;
+      sample = sample * 0.35 + (_random.nextDouble() - 0.5) * noiseAmplitude;
       final value = (sample.clamp(-1.0, 1.0) * 32767).round();
       bytes.setInt16(i * 2, value, Endian.little);
     }

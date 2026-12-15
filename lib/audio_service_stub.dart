@@ -1,16 +1,22 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'practice_recording.dart';
+
 /// Canonical PCM16 mono rate delivered to the analysis pipeline.
 /// The platform must convert hardware rates (such as 48 kHz) to this rate;
 /// never silently reinterpret a stream at a different clock.
 const int captureSampleRate = 44100;
 
-/// Reject a platform that cannot provide the requested analysis clock.
-void verifyCaptureSampleRate(num actual) {
-  if (actual != captureSampleRate) {
-    throw StateError('Expected $captureSampleRate Hz PCM, got $actual Hz');
+/// Validate the hardware or processing clock before converting its samples.
+int readCaptureSampleRate(num actual) {
+  if (!actual.isFinite ||
+      actual < 8000 ||
+      actual > 192000 ||
+      actual != actual.truncate()) {
+    throw StateError('Unsupported PCM clock: $actual Hz');
   }
+  return actual.toInt();
 }
 
 /// Describes an available audio input device.
@@ -22,8 +28,7 @@ class AudioInputDevice {
 
   @override
   bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is AudioInputDevice && other.id == id;
+      identical(this, other) || other is AudioInputDevice && other.id == id;
 
   @override
   int get hashCode => id.hashCode;
@@ -45,7 +50,8 @@ abstract class AudioService {
   Future<List<AudioInputDevice>> listInputDevices();
 
   /// Start listening for audio data.
-  /// Delivers little-endian PCM16 mono at [captureSampleRate].
+  /// Delivers little-endian PCM16 mono at [captureSampleRate]. A callback may
+  /// end between the two bytes of a sample.
   /// If [deviceId] is provided, use that specific input device.
   Future<void> startListening(Function(Uint8List) onData, {String? deviceId});
 
@@ -65,6 +71,20 @@ abstract class ToneGeneratorService {
   void dispose();
 
   static ToneGeneratorService create() {
-    throw UnsupportedError('Cannot create ToneGeneratorService on this platform');
+    throw UnsupportedError(
+        'Cannot create ToneGeneratorService on this platform');
   }
+}
+
+abstract interface class PracticeAudioOutput {
+  bool get supportsPracticeAudio;
+  Future<void> playPracticeAudio(PracticeRecording recording,
+      {int startSample = 0});
+  void stopPracticeAudio();
+}
+
+abstract interface class PracticeChordOutput {
+  /// Update the sounding pitches. With [attacks], keep the phase of
+  /// pitches that are already sounding and have no new attack.
+  void playChord(List<double> frequencies, {Set<double>? attacks});
 }

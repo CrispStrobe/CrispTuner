@@ -16,6 +16,13 @@ analyzer:
     # would walk into it and report every `package:tuner_bench/...` import as
     # unresolved, because this package's package_config knows nothing about it.
     - bench/**
+    - build/**
+    - android/**
+    - ios/**
+    - web/**
+    - windows/**
+    - macos/**
+    - linux/**
 
 linter:
   # The lint rules applied to this project can be customized in the

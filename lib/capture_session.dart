@@ -88,8 +88,24 @@ class CaptureSession {
       // Startup can acquire resources and then throw. Mark them as needing
       // cleanup before calling it, including a synchronous exception.
       _needsStop = true;
+      int? lowByte;
       await _service.startListening((data) {
-        if (isCurrent(generation)) _onData(data);
+        if (!isCurrent(generation) || data.isEmpty) return;
+        var complete = data;
+        if (lowByte case final first?) {
+          complete = Uint8List(data.length + 1)
+            ..[0] = first
+            ..setRange(1, data.length + 1, data);
+        }
+        final count = complete.length & ~1;
+        // This byte can only be completed by the same microphone generation.
+        // On stop or replacement the queued callback and its tail are stale.
+        lowByte = count < complete.length ? complete.last : null;
+        if (count != 0) {
+          _onData(count == complete.length
+              ? complete
+              : Uint8List.sublistView(complete, 0, count));
+        }
       }, deviceId: selectedDevice);
       if (!isCurrent(generation)) {
         await _stopPlatform();

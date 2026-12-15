@@ -9,56 +9,32 @@ library;
 
 import 'dart:typed_data';
 
+import 'band_limited_resampler.dart';
 import 'transcription.dart';
 
-/// One note event as CrispASR reports it: `crispasr_session_piano_notes`
-/// over FFI, `sessionPianoNotes` in the browser.
-class NoteEvent {
-  final double onMs;
-  final double offMs;
-  final int midi;
-
-  /// The model's loudness estimate, 0–127 — not a confidence. The CrispASR
-  /// docs say so explicitly. It sorts the display and nothing thresholds it.
-  final int velocity;
-
-  /// General MIDI program, or -1 when the model names no instrument (every
-  /// model but MT3, and MT3 against a library older than 0.8.35).
-  final int program;
-
-  const NoteEvent(this.onMs, this.offMs, this.midi, this.velocity,
-      [this.program = -1]);
-}
+export 'transcription.dart' show NoteEvent;
 
 /// The same span the ONNX decoder averages — 8 frames of 256 samples at
 /// 22050 Hz, 93 ms — so every backend describes the same instant.
-const double noteTailSeconds =
-    BasicPitchDecoder.defaultTailFrames * BasicPitchGeometry.frameHop /
-        BasicPitchGeometry.sampleRate;
+const double noteTailSeconds = BasicPitchDecoder.defaultTailFrames *
+    BasicPitchGeometry.frameHop /
+    BasicPitchGeometry.sampleRate;
 
-/// The capture path always delivers 22.05 kHz. basic-pitch wants that; the
-/// other four models want 16 kHz, so they are resampled here rather than
-/// forcing a second decimation chain onto the audio thread. Linear is
-/// adequate downsampling a band-limited signal by 0.73.
+final _speechModelRate = BandLimitedResampler(
+  BasicPitchGeometry.sampleRate,
+  16000,
+);
+
+/// Convert each model window with zero timestamp shift. Basic Pitch already
+/// runs at the capture path's decimated rate of 22.05 kHz.
 Float32List toModelRate(Float64List window, int rate) {
   if (rate == BasicPitchGeometry.sampleRate) {
-    final pcm = Float32List(window.length);
-    for (int i = 0; i < pcm.length; i++) {
-      pcm[i] = window[i];
-    }
-    return pcm;
+    return Float32List.fromList(window);
   }
-  final ratio = BasicPitchGeometry.sampleRate / rate;
-  final pcm = Float32List((window.length / ratio).floor());
-  for (int i = 0; i < pcm.length; i++) {
-    final x = i * ratio;
-    final j = x.floor();
-    final t = x - j;
-    final a = window[j];
-    final b = j + 1 < window.length ? window[j + 1] : a;
-    pcm[i] = a + (b - a) * t;
-  }
-  return pcm;
+  final converter = rate == _speechModelRate.outputRate
+      ? _speechModelRate
+      : BandLimitedResampler(BasicPitchGeometry.sampleRate, rate);
+  return converter.convert(window);
 }
 
 /// The notes still sounding in the last [noteTailSeconds] of a window that

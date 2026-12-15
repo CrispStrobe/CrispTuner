@@ -283,6 +283,56 @@ void main() {
     expect(results, [_oldResult, _newResult]);
   });
 
+  test('finishing archives pending, recovery and tail windows in order',
+      () async {
+    await start();
+    expect(session.transcribe(window), isTrue);
+    final archived = <(TranscriptionResult, int?)>[];
+    final finished = session.finishCapture(
+      windows: [window, window, window],
+      onArchived: (result, index) => archived.add((result, index)),
+    );
+    expect(session.transcribe(window), isFalse);
+    expect(backend.inferences, hasLength(1));
+    backend.inferences.first.complete(_oldResult);
+    await _settle();
+    expect(backend.inferences, hasLength(2));
+    backend.inferences.last.complete(_newResult);
+    await _settle();
+    expect(backend.inferences, hasLength(3));
+    backend.inferences.last.complete(_oldResult);
+    await _settle();
+    expect(backend.inferences, hasLength(4));
+    backend.inferences.last.complete(_newResult);
+    await finished;
+    expect(archived, [
+      (_oldResult, null),
+      (_newResult, 0),
+      (_oldResult, 1),
+      (_newResult, 2),
+    ]);
+    expect(results, isEmpty);
+    expect(backend.running, isFalse);
+  });
+
+  test('finishing times out without waiting for a stuck backend reply',
+      () async {
+    await start();
+    expect(session.transcribe(window), isTrue);
+    final archived = <TranscriptionResult>[];
+    await session.finishCapture(
+      windows: [window, window],
+      budget: const Duration(milliseconds: 5),
+      onArchived: (result, _) => archived.add(result),
+    );
+    expect(backend.inferences, hasLength(1));
+    expect(backend.running, isFalse);
+    backend.inferences.single.complete(_oldResult);
+    await _settle();
+    expect(archived, isEmpty);
+    expect(results, isEmpty);
+  });
+
   for (final synchronous in [false, true]) {
     test(
         'a current ${synchronous ? 'synchronous' : 'async'} failure stops mode',

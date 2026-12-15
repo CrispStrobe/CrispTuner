@@ -19,26 +19,16 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:onnx_runtime_dart/onnx_runtime_dart.dart';
 
+import 'basic_pitch_inference.dart';
 import 'cpu_count.dart';
 import 'transcription.dart';
 import 'transcription_backend.dart';
 
+export 'basic_pitch_inference.dart' show kContourHead, kNoteHead, kOnsetHead;
+export 'transcription.dart' show BasicPitchOverlapTrimming;
+
 /// Where the model ships.
 const String kBasicPitchAsset = 'assets/models/basic_pitch.onnx';
-
-/// The graph's output names.
-///
-/// `StatefulPartitionedCall:1` is the **note** head and `:2` is the **onset**
-/// head — not the other way round, which is the order the names suggest and
-/// the order this code had at first. Established by measurement rather than
-/// by reading: on real audio the note head's activations run for a mean of 59
-/// frames and the onset head's for 11.5, because one marks a note's duration
-/// and the other marks its beginning. `bench/tool/kaggle/polyphonic-eval`
-/// re-derives this at runtime and prints its decision; the app hard-codes the
-/// answer and `test/transcription_test.dart` guards it.
-const String kNoteHead = 'StatefulPartitionedCall:1';
-const String kOnsetHead = 'StatefulPartitionedCall:2';
-const String kContourHead = 'StatefulPartitionedCall:0';
 
 /// Worker isolates the inference pool spawns, for [cpuCount] cores.
 ///
@@ -66,7 +56,17 @@ const String kContourHead = 'StatefulPartitionedCall:0';
 /// the one case where the core count genuinely changes the answer.
 int poolWorkersFor(int cores) => cores <= 1 ? 0 : 2;
 
-class TranscriptionService implements TranscriptionBackend {
+class TranscriptionService implements BasicPitchTraceBackend {
+  /// Apply selective release to the timed score events.
+  BasicPitchOverlapTrimming overlapTrimming;
+
+  /// Use strong onset evidence to recover weak note starts in the score.
+  bool assistScoreAttacks;
+
+  TranscriptionService(
+      {this.overlapTrimming = BasicPitchOverlapTrimming.off,
+      this.assistScoreAttacks = false});
+
   @override
   String get id => 'basic-pitch-onnx';
 
@@ -110,8 +110,8 @@ class TranscriptionService implements TranscriptionBackend {
     _starting = true;
     try {
       final model = await rootBundle.load(kBasicPitchAsset);
-      final bytes = model.buffer.asUint8List(
-          model.offsetInBytes, model.lengthInBytes);
+      final bytes =
+          model.buffer.asUint8List(model.offsetInBytes, model.lengthInBytes);
 
       final ready = Completer<SendPort>();
       _fromWorker = ReceivePort();
@@ -145,12 +145,19 @@ class TranscriptionService implements TranscriptionBackend {
   /// deliberately drop-latest rather than queueing, because a queue of stale
   /// windows is the thing that makes a slow device feel broken.
   @override
-  Future<TranscriptionResult>? transcribe(Float64List window) {
+  Future<TranscriptionResult>? transcribe(Float64List window,
+      {bool includeActivations = false, bool includeNoteHeads = false}) {
     final port = _toWorker;
     if (port == null || _pending != null) return null;
     final completer = Completer<TranscriptionResult>();
     _pending = completer;
-    port.send(Float64List.fromList(window));
+    port.send(_WorkerWindow(
+      Float64List.fromList(window),
+      overlapTrimming: overlapTrimming,
+      assistScoreAttacks: assistScoreAttacks,
+      includeActivations: includeActivations,
+      includeNoteHeads: includeNoteHeads,
+    ));
     return completer.future;
   }
 
@@ -162,6 +169,7 @@ class TranscriptionService implements TranscriptionBackend {
     _fromWorker = null;
     _isolate?.kill(priority: Isolate.immediate);
     _isolate = null;
+    _pending?.complete(TranscriptionResult.empty);
     _pending = null;
   }
 }
@@ -175,6 +183,19 @@ class _WorkerStart {
 class _WorkerError {
   final String message;
   const _WorkerError(this.message);
+}
+
+class _WorkerWindow {
+  final Float64List audio;
+  final BasicPitchOverlapTrimming overlapTrimming;
+  final bool assistScoreAttacks;
+  final bool includeActivations;
+  final bool includeNoteHeads;
+  const _WorkerWindow(this.audio,
+      {required this.overlapTrimming,
+      required this.assistScoreAttacks,
+      required this.includeActivations,
+      required this.includeNoteHeads});
 }
 
 /// The isolate body: load the model once, then answer windows.
@@ -195,7 +216,7 @@ void _workerMain(_WorkerStart start) {
       inbox.close();
       return;
     }
-    if (message is! Float64List) return;
+    if (message is! _WorkerWindow) return;
     final stopwatch = Stopwatch()..start();
     try {
       final m = model ??= OnnxModel.fromBytes(start.model);
@@ -215,37 +236,43 @@ void _workerMain(_WorkerStart start) {
         }
       }
 
-      final input = Float32List(BasicPitchGeometry.windowSamples);
-      final n = message.length < input.length ? message.length : input.length;
-      for (int i = 0; i < n; i++) {
-        input[i] = message[i];
-      }
-
-      // Two heads are 88 wide — note and onset — and the ONNX export names
-      // neither. Getting the order wrong is silent and expensive: assuming it
-      // cost a whole corpus evaluation, which scored the onset head as if it
-      // were notes and reported a recall of 21%. Onsets fire for a few frames
-      // at a note's start; note activations are sustained for its duration,
-      // so the two are separable by how long their activations run, and
-      // [_identifyHeads] does that once against real audio.
-      // runAsync executes on the pool; it falls back to the same work on
-      // this isolate when parallelize did not take.
-      final outputs = await model!.runAsync(
-        {
-          'serving_default_input_2:0':
-              Tensor.float(input, [1, input.length, 1]),
-        },
-        const [kNoteHead, kOnsetHead],
-      );
-
-      final note = outputs[kNoteHead]!.asFloatList();
-      final onset = outputs[kOnsetHead]!.asFloatList();
-      final notes = tracker.track(
-        Float64List.fromList(note),
-        Float64List.fromList(onset),
+      BasicPitchActivations? activations;
+      BasicPitchNoteHeads? noteHeads;
+      final overlapThreshold = message.overlapTrimming.threshold;
+      final decoded = await decodeBasicPitchWindow(
+        m,
+        tracker,
+        message.audio,
+        eventDecoder: overlapThreshold != null || message.assistScoreAttacks
+            ? BasicPitchDecoder(
+                overlapSustainThreshold: overlapThreshold,
+                onsetAssistNoteFloor: message.assistScoreAttacks ? .35 : null,
+                startOnsetThreshold: message.assistScoreAttacks ? .65 : null,
+              )
+            : null,
+        onActivations: message.includeNoteHeads && !message.includeActivations
+            ? (note, onset) => noteHeads = (
+                  note: Float32List.fromList(note),
+                  onset: Float32List.fromList(onset)
+                )
+            : null,
+        onFullActivations: message.includeActivations
+            ? (note, onset, contour) => activations = (
+                  note: Float32List.fromList(note),
+                  onset: Float32List.fromList(onset),
+                  contour: Float32List.fromList(contour),
+                )
+            : null,
       );
       stopwatch.stop();
-      start.reply.send(TranscriptionResult(notes, stopwatch.elapsed));
+      start.reply.send(TranscriptionResult(decoded.notes, stopwatch.elapsed,
+          events: decoded.events,
+          basicPitchScoreSettings: (
+            overlapTrimming: message.overlapTrimming,
+            assistAttacks: message.assistScoreAttacks,
+          ),
+          activations: activations,
+          noteHeads: noteHeads));
     } catch (e) {
       start.reply.send(_WorkerError('$e'));
     }

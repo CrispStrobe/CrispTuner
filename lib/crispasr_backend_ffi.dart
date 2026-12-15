@@ -270,6 +270,7 @@ class CrispAsrBackend implements TranscriptionBackend {
     _fromWorker = null;
     _isolate?.kill(priority: Isolate.immediate);
     _isolate = null;
+    _pending?.complete(TranscriptionResult.empty);
     _pending = null;
   }
 }
@@ -365,15 +366,13 @@ void _workerMain(_WorkerStart start) {
       // 0.8.35 that was discarded at the C ABI. Against an older library, or
       // a model that identifies no instrument, every program is -1 — the call
       // degrades rather than needing a capability probe.
-      final events = session!.pianoNotesWithPrograms(pcm);
-      final notes = notesInTail(
-          [
-            for (final e in events)
-              NoteEvent(e.onMs, e.offMs, e.midi, e.velocity, e.program)
-          ],
-          1000.0 * pcm.length / rate);
+      final events = [
+        for (final e in session!.pianoNotesWithPrograms(pcm))
+          NoteEvent(e.onMs, e.offMs, e.midi, e.velocity, e.program),
+      ];
+      final notes = notesInTail(events, 1000.0 * pcm.length / rate);
       stopwatch.stop();
-      start.reply.send(TranscriptionResult(notes, stopwatch.elapsed));
+      start.reply.send(TranscriptionResult(notes, stopwatch.elapsed, events: events));
     } catch (e) {
       start.reply.send(_WorkerError('$e'));
     }

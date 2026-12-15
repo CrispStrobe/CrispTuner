@@ -30,26 +30,43 @@
 <body>
 <main>
   <h1>CrispTuner — Privacy Policy</h1>
-  <p class="updated">Last updated: 6 October 2026</p>
+  <p class="updated">Last updated: 13 December 2026</p>
 
   <p class="lead"><strong>CrispTuner collects no personal data.</strong> There are no
   accounts, no analytics, no advertising, no tracking, and no third-party SDKs
   that gather information about you.</p>
 
   <h2>Microphone</h2>
-  <p>CrispTuner needs microphone access for the one thing it does: hearing your
-  instrument in order to detect its pitch.</p>
+  <p>CrispTuner uses microphone access to detect your instrument’s pitch and
+  recognize the notes you play.</p>
   <ul>
     <li>Audio is analysed <strong>in real time, entirely on your device</strong>.</li>
-    <li>Audio is <strong>never recorded</strong>, never written to storage, and never
-        transmitted anywhere.</li>
-    <li>Each block of audio is discarded as soon as its pitch has been measured.</li>
+    <li>Audio is held briefly in memory for analysis. If you choose to keep
+        audio before a take, up to 120 seconds remain in memory for in-app
+        replay. Deleting the audio, discarding or replacing the take, or
+        closing the app clears it. CrispTuner neither writes this audio to a
+        file nor transmits it.</li>
+    <li>When note recognition is enabled, derived notes and a pitch trace for
+        the current take stay in memory. The trace contains frequency
+        estimates, confidence and loudness. Free takes use its loudness to
+        assess metrical accents. Discarding or replacing the take or closing
+        the app clears this data. You can export the take or explicitly save
+        a local history summary. The note replay option synthesizes tones
+        from the recognized notes.</li>
+    <li>If you enable a Basic Pitch diagnostic trace for the next take,
+        up to eight windows of derived model output stay in memory.
+        You can export the trace locally. Discarding or replacing the
+        take or closing the app clears it.</li>
+    <li>If you prepare a solo model score, the app keeps derived note,
+        onset and acoustic attack measurements in memory for that take.
+        Discarding or replacing the take or closing the app clears them.
+        The solo score and its note measurements can be exported locally.</li>
     <li>The microphone is only active while you have explicitly started tuning, and
         it is released when you stop or send the app to the background.</li>
   </ul>
 
   <h2>Data stored on your device</h2>
-  <p>The app saves only your own settings, locally, so they persist between
+  <p>The app saves your settings locally so they persist between
   launches:</p>
   <ul>
     <li>your A4 reference frequency (for example 440 Hz);</li>
@@ -57,8 +74,13 @@
     <li>a custom tuning, if you have created one;</li>
     <li>your selected temperament and the key it is built on.</li>
   </ul>
-  <p>These are stored in the operating system's standard app preferences and are
-  removed when you uninstall the app. They never leave your device.</p>
+  <p>Settings and explicitly saved history summaries are stored in local app
+  preferences. A history summary contains the take date, optional score title,
+  duration, tuning context, and per-pitch counts and deviations. History
+  retains the 50 newest saved summaries. You can delete entries or export
+  them as JSON. CrispTuner does not send settings or practice data.</p>
+  <p>Imported reference scores are read on your device and held in memory
+  until you remove or replace them or close the app.</p>
 
   <h2>Network</h2>
   <p>The app connects to the internet for one thing only. If you choose one of

@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_tuner/main.dart';
 import 'package:flutter_tuner/tuner_engine.dart';
+import 'support/settings.dart';
 
 Future<void> _pump(WidgetTester tester) async {
   SharedPreferences.setMockInitialValues(<String, Object>{});
@@ -11,10 +12,12 @@ Future<void> _pump(WidgetTester tester) async {
   addTearDown(tester.view.resetPhysicalSize);
   await tester.pumpWidget(const TunerApp());
   await tester.pumpAndSettle();
+  await openTunerSettings(tester);
 }
 
 /// Open a dropdown by the value currently shown in it, then tap an option.
 Future<void> _select(WidgetTester tester, String current, String option) async {
+  await tester.ensureVisible(find.text(current).last);
   await tester.tap(find.text(current).last);
   await tester.pumpAndSettle();
   await tester.tap(find.text(option).last);
@@ -44,6 +47,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // D A D G B E — one E left, and D now appears twice.
+      await closeTunerSettings(tester);
       expect(find.text('E'), findsOneWidget);
       expect(find.text('D'), findsNWidgets(2));
     });
@@ -67,12 +71,14 @@ void main() {
     testWidgets('a seven-string guitar shows seven strings', (tester) async {
       await _pump(tester);
       await _select(tester, 'Guitar', '7-string guitar');
+      await closeTunerSettings(tester);
       expect(find.byIcon(Icons.play_circle_outline), findsNWidgets(7));
     });
 
     testWidgets('a five-string banjo shows five strings', (tester) async {
       await _pump(tester);
       await _select(tester, 'Guitar', 'Banjo');
+      await closeTunerSettings(tester);
       expect(find.byIcon(Icons.play_circle_outline), findsNWidgets(5));
     });
   });
@@ -94,6 +100,7 @@ void main() {
 
     testWidgets('all six temperaments are offered', (tester) async {
       await _pump(tester);
+      await tester.ensureVisible(find.text('Equal').last);
       await tester.tap(find.text('Equal').last);
       await tester.pumpAndSettle();
       for (final name in [
@@ -137,6 +144,7 @@ void main() {
       await tester.tap(find.text('Done'));
       await tester.pumpAndSettle();
 
+      await closeTunerSettings(tester);
       expect(find.text('D#'), findsOneWidget);
     });
 
@@ -152,6 +160,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Done'));
       await tester.pumpAndSettle();
+      await closeTunerSettings(tester);
       expect(find.byIcon(Icons.play_circle_outline), findsNWidgets(7));
     });
 
@@ -203,6 +212,7 @@ void main() {
       await tester.pumpWidget(const TunerApp());
       await tester.pumpAndSettle();
 
+      await openTunerSettings(tester);
       expect(find.text('Vallotti'), findsWidgets);
       expect(find.textContaining('Key: F'), findsWidgets);
     });

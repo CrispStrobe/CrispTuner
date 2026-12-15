@@ -69,7 +69,7 @@ class _DeferredMicrophone implements AudioService {
   }
 
   void emit(int callback, int value) =>
-      callbacks[callback](Uint8List.fromList([value]));
+      callbacks[callback](Uint8List.fromList([value, 0]));
 
   @override
   Future<void> stopListening() async {
@@ -130,7 +130,7 @@ void main() {
       late CaptureSession session;
       session = CaptureSession(
         service: microphone,
-        onData: (data) => received.add(data.single),
+        onData: (data) => received.add(data.first),
         onChanged: () => states.add(session.status),
       );
       microphone.duringStart = () => microphone.emit(0, 7);
@@ -147,6 +147,30 @@ void main() {
       await session.dispose();
     },
   );
+
+  test('split PCM samples stay with their microphone generation', () async {
+    final microphone = _DeferredMicrophone();
+    final received = <int>[];
+    final session = CaptureSession(
+      service: microphone,
+      onData: received.addAll,
+    );
+    void send(int callback, List<int> bytes) =>
+        microphone.callbacks[callback](Uint8List.fromList(bytes));
+
+    await session.start();
+    send(0, [0x34]);
+    send(0, []);
+    expect(received, isEmpty);
+    send(0, [0x12, 0xff, 0x7f, 0x99]);
+    expect(received, [0x34, 0x12, 0xff, 0x7f]);
+
+    await session.start();
+    send(0, [0xee]); // Late packet from the replaced stream.
+    send(1, [0x00, 0x80]);
+    expect(received, [0x34, 0x12, 0xff, 0x7f, 0x00, 0x80]);
+    await session.dispose();
+  });
 
   test(
     'permission granted after cancellation does not open the microphone',
@@ -208,7 +232,7 @@ void main() {
       final received = <int>[];
       final session = CaptureSession(
         service: microphone,
-        onData: (data) => received.add(data.single),
+        onData: (data) => received.add(data.first),
       );
       final starting = session.start();
       await _settle();
@@ -238,7 +262,7 @@ void main() {
       final received = <int>[];
       final session = CaptureSession(
         service: microphone,
-        onData: (data) => received.add(data.single),
+        onData: (data) => received.add(data.first),
       );
       await session.start(deviceId: 'first');
       microphone.emit(0, 1);
@@ -328,7 +352,7 @@ void main() {
       final received = <int>[];
       final session = CaptureSession(
         service: microphone,
-        onData: (data) => received.add(data.single),
+        onData: (data) => received.add(data.first),
       );
       await session.start();
       microphone.stopError = StateError('platform close failed');
@@ -406,7 +430,7 @@ void main() {
       final received = <int>[];
       final session = CaptureSession(
         service: microphone,
-        onData: (data) => received.add(data.single),
+        onData: (data) => received.add(data.first),
       );
       final starting = session.start();
       await _settle();

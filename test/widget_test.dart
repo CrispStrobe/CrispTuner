@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_tuner/main.dart';
+import 'support/fake_audio.dart';
+import 'support/settings.dart';
 
 // Phone-sized surface to avoid overflow in widget tests
 const _testSurfaceSize = Size(412, 915);
@@ -31,7 +33,8 @@ void main() {
       expect(materialApp.themeMode, ThemeMode.system);
     });
 
-    testWidgets('hides the debug banner (App Store screenshots)', (tester) async {
+    testWidgets('hides the debug banner (App Store screenshots)',
+        (tester) async {
       await _setUpTestSize(tester);
       await tester.pumpWidget(const TunerApp());
       final materialApp = tester.widget<MaterialApp>(find.byType(MaterialApp));
@@ -60,10 +63,13 @@ void main() {
       expect(find.text('Stimmen beginnen'), findsOneWidget);
       expect(find.text('Tonhöhenverlauf'), findsOneWidget);
       expect(find.text('Frequenzspektrum'), findsOneWidget);
+      await tester.tap(find.byTooltip('Einstellungen'));
+      await tester.pumpAndSettle();
       expect(find.text('Gitarre'), findsOneWidget);
     });
 
-    testWidgets('falls back to English for an unsupported locale', (tester) async {
+    testWidgets('falls back to English for an unsupported locale',
+        (tester) async {
       await _setUpTestSize(tester);
       await tester.pumpWidget(const TunerApp());
       tester.platformDispatcher.localesTestValue = const [Locale('fr')];
@@ -133,7 +139,7 @@ void main() {
     });
 
     for (final size in [const Size(820, 1180), const Size(1180, 820)]) {
-      testWidgets('iPad settings fit in the right column at $size',
+      testWidgets('iPad settings are only shown in the gear sheet at $size',
           (tester) async {
         tester.view.physicalSize = size;
         tester.view.devicePixelRatio = 1;
@@ -142,15 +148,64 @@ void main() {
         await tester.pumpWidget(buildApp());
         await tester.pumpAndSettle();
 
-        final heading = tester.getTopLeft(find.text('Settings'));
-        expect(heading.dx, greaterThan(size.width / 2));
-        expect(heading.dy, lessThan(100));
+        expect(find.byType(Slider), findsNothing);
+        expect(find.text('Steadier reading'), findsNothing);
+        await openTunerSettings(tester);
+        expect(find.text('Settings'), findsOneWidget);
         expect(find.byType(Slider).hitTestable(), findsOneWidget);
+        await tester.ensureVisible(find.text('Steadier reading'));
         expect(find.text('Steadier reading').hitTestable(), findsOneWidget);
-        expect(find.text('Chord transcription').hitTestable(), findsOneWidget);
+        expect(find.text('Transcription method'), findsOneWidget);
         expect(tester.takeException(), isNull);
       });
     }
+
+    testWidgets('wide settings line up the reference actions under their field',
+        (tester) async {
+      tester.view.physicalSize = const Size(795, 650);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(TunerApp(
+        audioService: FakeAudioService(),
+        toneGenerator: SilentToneGenerator(),
+      ));
+      await tester.pumpAndSettle();
+      await openTunerSettings(tester);
+
+      final tuner = tester.getTopLeft(find.text('Tuner'));
+      final reference = tester.getTopLeft(find.text('Reference tone'));
+      expect(reference.dx, closeTo(tuner.dx, 1));
+      expect(reference.dy, lessThan(tuner.dy));
+      expect(tester.getTopLeft(find.text('Transcription method')).dx,
+          greaterThan(tuner.dx));
+      expect(tester.getBottomLeft(find.text('Sound source')).dy,
+          lessThan(tester.getTopLeft(find.text('Sine')).dy));
+      final importY = tester.getCenter(find.text('Load SoundFont/WAV')).dy;
+      expect(tester.getCenter(find.text('Load Instruments')).dy, importY);
+      expect(tester.getCenter(find.text('Play A4')).dy, importY);
+
+      final preset = find.text('SoundFont preset');
+      await tester.runAsync(() async {
+        await tester.tap(find.text('Load Instruments'));
+        for (var attempt = 0;
+            preset.evaluate().isEmpty && attempt < 100;
+            attempt++) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          await tester.pump();
+        }
+      });
+      await tester.pumpAndSettle();
+      expect(preset, findsOneWidget);
+      final sourcePicker = find.byWidgetPredicate((widget) =>
+          widget is DropdownButtonFormField<String> &&
+          widget.initialValue == 'instrument');
+      expect(tester.getBottomLeft(sourcePicker).dy,
+          lessThan(tester.getTopLeft(preset).dy));
+      expect(tester.getBottomLeft(preset).dy,
+          lessThan(tester.getTopLeft(find.byType(DropdownMenu<int>)).dy));
+      expect(tester.takeException(), isNull);
+    });
 
     testWidgets('shows Start Tuning status initially', (tester) async {
       await _setUpTestSize(tester);
@@ -173,6 +228,7 @@ void main() {
     testWidgets('shows A4 frequency label', (tester) async {
       await _setUpTestSize(tester);
       await tester.pumpWidget(buildApp());
+      await openTunerSettings(tester);
       expect(find.text('A4: 440.0 Hz'), findsOneWidget);
     });
 
@@ -198,9 +254,11 @@ void main() {
       expect(find.text('B'), findsOneWidget);
     });
 
-    testWidgets('renders instrument dropdown with Guitar selected', (tester) async {
+    testWidgets('renders instrument dropdown with Guitar selected',
+        (tester) async {
       await _setUpTestSize(tester);
       await tester.pumpWidget(buildApp());
+      await openTunerSettings(tester);
       expect(find.text('Guitar'), findsOneWidget);
     });
 
@@ -213,6 +271,7 @@ void main() {
     testWidgets('shows slider for A4 frequency', (tester) async {
       await _setUpTestSize(tester);
       await tester.pumpWidget(buildApp());
+      await openTunerSettings(tester);
       expect(find.byType(Slider), findsOneWidget);
     });
 

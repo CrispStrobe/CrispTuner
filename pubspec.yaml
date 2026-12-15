@@ -1,7 +1,7 @@
 name: flutter_tuner
 description: "CrispTuner — a chromatic instrument tuner with historical temperaments, alternate and custom tunings, live pitch detection and spectrum analysis."
 publish_to: 'none'
-version: 2.5.0+13
+version: 2.5.1+14
 
 environment:
   sdk: '>=3.2.3 <4.0.0'
@@ -30,11 +30,14 @@ dependencies:
   # than vendored so the conditional export compiles; the web build never
   # reaches it.
   crispasr: ^0.8.35
+  crisp_notation: ^0.14.0
 
   flutter_pcm_sound: ^3.3.3
+  dart_melty_soundfont: ^2.0.0
 
   # Utilities
   collection: ^1.18.0
+  file_picker: ^10.3.10
   intl: any
   package_info_plus: ^8.0.0
   # The CrispASR models are downloads (lib/model_store_io.dart): where they
@@ -42,6 +45,8 @@ dependencies:
   path_provider: ^2.1.0
   crypto: ^3.0.0
   shared_preferences: ^2.2.2
+  xml: ^6.6.1
+  archive: ^4.0.7
   # Web support
   web: ^1.1.0
 
@@ -62,14 +67,20 @@ dev_dependencies:
   flutter_launcher_icons: ^0.13.1
 
 flutter:
+  config:
+    # CocoaPods lets the iOS file picker build with document support only.
+    enable-swift-package-manager: false
   uses-material-design: true
   generate: true
 
   assets:
+    - LICENSE
     - assets/icon/
     # Spotify's Basic Pitch (ICASSP 2022), Apache-2.0 — 225 KB. Polyphonic
     # note transcription, which the tuner's own detector cannot do at all.
     - assets/models/
+    - assets/sounds/fluidr3.LICENSE.txt
+    - assets/sounds/reference-24.sf2.gz
 
 flutter_launcher_icons:
   android: true

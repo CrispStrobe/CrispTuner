@@ -53,6 +53,15 @@ void main() {
     await stop(tester);
   });
 
+  testWidgets('the saved in-tune range applies to a slightly sharp note',
+      (tester) async {
+    await listenTo(tester, 110.0 * 1.0046, // about 8 cents sharp
+        prefs: {'flutter.in_tune_cents': 10});
+    expect(shownNote(tester), 'A');
+    expect(find.text('In Tune ✓'), findsOneWidget);
+    await stop(tester);
+  });
+
   testWidgets("a bass guitar's open low E reads as E, not F", (tester) async {
     // The bug 2.2.0 fixed: a 2048-sample YIN window cannot represent anything
     // below 43.07 Hz, so 41.20 Hz came out as F1.

@@ -96,7 +96,9 @@ class CrispAsrBackend implements TranscriptionBackend {
     final worker = _worker = web.Worker('crispasr/worker.js'.toJS);
     worker.onmessage = ((web.MessageEvent event) => _onMessage(event)).toJS;
     worker.onerror = ((web.Event event) {
-      final message = event is web.ErrorEvent ? event.message : 'worker failed';
+      final message = event.instanceOfString('ErrorEvent')
+          ? (event as web.ErrorEvent).message
+          : 'worker failed';
       _fail(message);
     }).toJS;
     worker.postMessage({
@@ -140,6 +142,7 @@ class CrispAsrBackend implements TranscriptionBackend {
         completer.complete(TranscriptionResult(
           notesInTail(events, windowMs),
           Duration(microseconds: ((data['ms'] as num) * 1000).round()),
+          events: events,
         ));
       case 'error':
         _fail('${data['message']}', id: (data['id'] as num?)?.toInt());
@@ -195,9 +198,8 @@ class CrispAsrBackend implements TranscriptionBackend {
       worker.postMessage({'type': 'close'}.jsify());
       worker.terminate();
     }
-    // Dropped, not failed — as the FFI half does. A failed window reads to
-    // the caller as "the mode broke", and stopping is not that.
     _inFlight.clear();
+    _pending?.complete(TranscriptionResult.empty);
     _pending = null;
     final opening = _opening;
     if (opening != null && !opening.isCompleted) {

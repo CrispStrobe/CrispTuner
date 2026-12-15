@@ -10,6 +10,76 @@ import 'package:flutter_tuner/transcription_service.dart';
 /// is and therefore where the mistakes are. The model itself is exercised by
 /// `bench/tool/kaggle/polyphonic-eval`, against chords with ground truth.
 void main() {
+  testWidgets('the built-in worker returns all heads only on request',
+      (tester) async {
+    await tester.runAsync(() async {
+      final backend = TranscriptionService();
+      final audio = Float64List(BasicPitchGeometry.windowSamples);
+      for (var i = 0; i < audio.length; i++) {
+        final phase = 2 * math.pi * 146.832 * i / BasicPitchGeometry.sampleRate;
+        audio[i] = 0.4 * math.sin(phase) + 0.15 * math.sin(2 * phase);
+      }
+      try {
+        await backend.start();
+        final plain = await backend.transcribe(audio);
+        final traced =
+            await backend.transcribe(audio, includeActivations: true);
+        final scoreHeads =
+            await backend.transcribe(audio, includeNoteHeads: true);
+        expect(plain!.activations, isNull);
+        expect(plain.noteHeads, isNull);
+        expect(plain.basicPitchScoreSettings, (
+          overlapTrimming: BasicPitchOverlapTrimming.off,
+          assistAttacks: false
+        ));
+        final heads = traced!.activations!;
+        expect(scoreHeads!.activations, isNull);
+        expect(scoreHeads.noteHeads!.note, orderedEquals(heads.note));
+        expect(scoreHeads.noteHeads!.onset, orderedEquals(heads.onset));
+        expect(heads.note,
+            hasLength(BasicPitchGeometry.frames * BasicPitchGeometry.noteBins));
+        expect(heads.onset, hasLength(heads.note.length));
+        expect(
+            heads.contour,
+            hasLength(
+                BasicPitchGeometry.frames * BasicPitchGeometry.contourBins));
+        expect(heads.note.every((value) => value.isFinite), isTrue);
+        expect(
+            traced.events.map((event) => (event.midi, event.onMs, event.offMs)),
+            plain.events.map((event) => (event.midi, event.onMs, event.offMs)));
+
+        for (final (mode, threshold) in [
+          (BasicPitchOverlapTrimming.moderate, .35),
+          (BasicPitchOverlapTrimming.strong, .5),
+        ]) {
+          backend.overlapTrimming = mode;
+          backend.assistScoreAttacks = true;
+          final pending = backend.transcribe(audio)!;
+          backend.overlapTrimming = BasicPitchOverlapTrimming.off;
+          backend.assistScoreAttacks = false;
+          final assisted = await pending;
+          expect(assisted.basicPitchScoreSettings,
+              (overlapTrimming: mode, assistAttacks: true));
+          final expected = <NoteEvent>[];
+          LiveNoteTracker().track(heads.note, heads.onset,
+              events: expected,
+              eventDecoder: BasicPitchDecoder(
+                  onsetAssistNoteFloor: .35,
+                  startOnsetThreshold: .65,
+                  overlapSustainThreshold: threshold));
+          expect(
+              assisted.events
+                  .map((event) => (event.midi, event.onMs, event.offMs)),
+              expected.map((event) => (event.midi, event.onMs, event.offMs)));
+          expect(assisted.notes.map((note) => note.midi),
+              plain.notes.map((note) => note.midi));
+        }
+      } finally {
+        await backend.stop();
+      }
+    });
+  });
+
   group('Halfband decimator', () {
     test('halves the sample count and keeps a low tone intact', () {
       const rate = 44100.0;
@@ -143,11 +213,11 @@ void main() {
 
   group('BasicPitchDecoder.decodeFrames', () {
     // 3 frames x 88 bins, one bin (MIDI 60 = bin 39) dipping in the middle.
-    Float64List activations(List<double> perFrame) {
+    Float64List activations(List<double> perFrame, {int midi = 60}) {
       const bins = BasicPitchGeometry.noteBins;
       final out = Float64List(perFrame.length * bins);
       for (int f = 0; f < perFrame.length; f++) {
-        out[f * bins + (60 - BasicPitchGeometry.lowestMidi)] = perFrame[f];
+        out[f * bins + (midi - BasicPitchGeometry.lowestMidi)] = perFrame[f];
       }
       return out;
     }
@@ -190,6 +260,66 @@ void main() {
       expect(seq.single, contains(60));
     });
 
+    test('an onset can qualify a later rise in the same pitch bin', () {
+      final note = activations([0, 0, 0.8, 0.7]);
+      final onset = activations([0.4, 0, 0, 0]);
+      const recent = BasicPitchDecoder(
+          requireOnset: true, startOnsetThreshold: 0.4, onsetLookbackFrames: 2);
+      const expired = BasicPitchDecoder(
+          requireOnset: true, startOnsetThreshold: 0.4, onsetLookbackFrames: 1);
+      expect(recent.decodeFrames(note, onset: onset, frames: 4), [
+        <int>{},
+        <int>{},
+        {60},
+        {60},
+      ]);
+      expect(
+          expired
+              .decodeFrames(note, onset: onset, frames: 4)
+              .every((frame) => frame.isEmpty),
+          isTrue);
+      expect(
+          recent
+              .decodeFrames(note,
+                  onset: activations([0.4, 0, 0, 0], midi: 62), frames: 4)
+              .every((frame) => frame.isEmpty),
+          isTrue);
+    });
+
+    test('selective release trims a weak tail only alongside a strong pitch',
+        () {
+      const decoder = BasicPitchDecoder(overlapSustainThreshold: 0.4);
+      for (final competitor in [48, 72]) {
+        final note = activations([0.8, 0.3, 0.3, 0.3, 0.8, 0.42]);
+        final second =
+            activations([0, 0.45, 0.8, 0, 0.8, 0.8], midi: competitor);
+        for (var i = 0; i < note.length; i++) {
+          note[i] += second[i];
+        }
+        expect(decoder.decodeFrames(note, frames: 6), [
+          {60},
+          {60},
+          {competitor},
+          <int>{},
+          {60, competitor},
+          {60, competitor},
+        ]);
+      }
+    });
+
+    test('selective release preserves a double stop during a shared dip', () {
+      const decoder = BasicPitchDecoder(overlapSustainThreshold: 0.5);
+      final note = activations([0.8, 0.3]);
+      final second = activations([0.8, 0.3], midi: 72);
+      for (var i = 0; i < note.length; i++) {
+        note[i] += second[i];
+      }
+      expect(decoder.decodeFrames(note, frames: 2), [
+        {60, 72},
+        {60, 72},
+      ]);
+    });
+
     test('the defaults are the measured pair, not a single threshold', () {
       // 0.5/0.25 was chosen in bench/REPORT.md §18 because it is strictly
       // better than the old 0.4/0.4 on BOTH precision and recall over all
@@ -214,6 +344,37 @@ void main() {
       }
       return out;
     }
+
+    test('score overlap trimming leaves the live pitch display intact', () {
+      const frames = 24;
+      const bins = BasicPitchGeometry.noteBins;
+      final note = heads([
+        for (var frame = 0; frame < frames; frame++) frame < 12 ? 0.8 : 0.3,
+      ]);
+      for (var frame = 12; frame < frames; frame++) {
+        note[frame * bins + 72 - BasicPitchGeometry.lowestMidi] = 0.8;
+      }
+      final onset = Float64List(note.length);
+      final standardEvents = <NoteEvent>[];
+      final trimmedEvents = <NoteEvent>[];
+      final standard = LiveNoteTracker()
+          .track(note, onset, events: standardEvents, frames: frames);
+      final trimmed = LiveNoteTracker().track(note, onset,
+          events: trimmedEvents,
+          frames: frames,
+          eventDecoder: const BasicPitchDecoder(overlapSustainThreshold: 0.5));
+
+      expect(standard.map((note) => note.midi), unorderedEquals([60, 72]));
+      expect(trimmed.map((note) => (note.midi, note.strength, note.onset)),
+          standard.map((note) => (note.midi, note.strength, note.onset)));
+      final overlapStart = BasicPitchGeometry.frameSeconds(12) * 1000;
+      expect(standardEvents.singleWhere((note) => note.midi == 60).offMs,
+          greaterThan(overlapStart));
+      expect(trimmedEvents.singleWhere((note) => note.midi == 60).offMs,
+          overlapStart);
+      expect(trimmedEvents.singleWhere((note) => note.midi == 72).onMs,
+          overlapStart);
+    });
 
     test('a note dipping across a window boundary stays one note', () {
       final tracker = LiveNoteTracker();
@@ -307,8 +468,8 @@ void main() {
     test('the backoff is bounded, because looking is the only way to know', () {
       // A newly played note waits at most idleHop before anything looks for
       // it. Two seconds is a deliberate ceiling, not an accident of tuning.
-      expect(pacing.idleHop,
-          lessThanOrEqualTo(BasicPitchGeometry.sampleRate * 2));
+      expect(
+          pacing.idleHop, lessThanOrEqualTo(BasicPitchGeometry.sampleRate * 2));
       expect(pacing.idleHop, greaterThan(pacing.activeHop));
     });
 
@@ -365,8 +526,10 @@ void main() {
     test('probing never throws, however broken the host', () {
       // The whole point of §25.4's third recommendation: unavailability is a
       // fall-through, not an exception for the caller to catch.
-      expect(() => CrispAsrBackend(libraryPath: '/nonexistent/libcrispasr.so')
-          .isAvailable, returnsNormally);
+      expect(
+          () => CrispAsrBackend(libraryPath: '/nonexistent/libcrispasr.so')
+              .isAvailable,
+          returnsNormally);
       expect(
           CrispAsrBackend(libraryPath: '/nonexistent/libcrispasr.so')
               .isAvailable,

@@ -95,6 +95,12 @@ class TunerPalette {
   static TunerPalette of(BuildContext context) =>
       Theme.of(context).brightness == Brightness.dark ? dark : light;
 
+  Color noteIntonationColor(double? cents, int tolerance) {
+    if (cents == null) return textSecondary;
+    if (cents.abs() <= tolerance) return inTune;
+    return cents.isNegative ? tone : offPitch;
+  }
+
   ThemeData get themeData {
     final scheme = ColorScheme.fromSeed(
       seedColor: accent,

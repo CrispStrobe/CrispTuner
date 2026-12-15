@@ -24,7 +24,7 @@ const _components = <_Component>[
   _Component('onnx_runtime_dart', 'MIT',
       'Pure-Dart model inference for the transcription mode'),
   _Component('Basic Pitch (model weights)', 'Apache-2.0',
-      'Polyphonic note transcription, after Gfeller et al. (Spotify, ICASSP 2022)'),
+      'Polyphonic note transcription by Bittner et al. (Spotify, ICASSP 2022)'),
   _Component('CrispASR and ggml', 'MIT',
       'Native and WebAssembly engine for the optional transcription models'),
   // The four below are downloaded only when chosen in settings; the licence
@@ -37,6 +37,8 @@ const _components = <_Component>[
       'Piano transcription, after Hawthorne et al. (ISMIR 2018)'),
   _Component('hFT-Transformer (model weights)', 'MIT',
       'Piano transcription, after Toyama et al. (Sony, ISMIR 2023)'),
+  _Component('dart_melty_soundfont', 'MIT', 'SoundFont synthesis for reference tones'),
+  _Component('FluidR3 GM', 'MIT', 'Source samples for the 24 built-in reference instruments'),
   _Component('record', 'BSD 3-Clause', 'Microphone capture on mobile and desktop'),
   _Component('flutter_pcm_sound', 'Unlicense', 'Low-latency PCM playback for reference tones'),
   _Component('shared_preferences', 'BSD 3-Clause', 'Stores your concert pitch and instrument'),
@@ -54,29 +56,20 @@ const _privacyUrl = 'https://crisptuner.vercel.app/privacy.html';
 /// thing missing from its own licence page.
 void registerAppLicenses() {
   LicenseRegistry.addLicense(() async* {
-    yield const LicenseEntryWithLineBreaks(
-      ['CrispTuner'],
-      '''MIT License
-
-Copyright (c) 2026 Christian Ströbele
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.''',
+    final basicPitchLicense =
+        await rootBundle.loadString('assets/models/basic_pitch.LICENSE.txt');
+    final basicPitchNotice =
+        await rootBundle.loadString('assets/models/basic_pitch.NOTICE.txt');
+    yield LicenseEntryWithLineBreaks(
+        const ['Basic Pitch (model weights)'], '$basicPitchLicense\n\n$basicPitchNotice');
+    final fluidLicense =
+        await rootBundle.loadString('assets/sounds/fluidr3.LICENSE.txt');
+    yield LicenseEntryWithLineBreaks(const ['FluidR3 GM'], fluidLicense);
+    final appLicense = await rootBundle.loadString('LICENSE');
+    yield LicenseEntryWithLineBreaks(
+      const ['CrispTuner'],
+      'Copyright (c) 2025–2026 CrispStrobe\n'
+      'Source code: $_repoUrl\n\n$appLicense',
     );
     // Academic attribution for the algorithm itself — the pub package's own
     // BSD licence covers the code, not the citation.
@@ -219,7 +212,7 @@ class _AboutScreenState extends State<AboutScreen> {
               context: context,
               applicationName: 'CrispTuner',
               applicationVersion: '$_version ($_gitHash)',
-              applicationLegalese: 'MIT License — © 2026 Christian Ströbele',
+              applicationLegalese: 'MPL 2.0 — © 2026 Christian Ströbele',
             ),
           ),
           const SizedBox(height: 24),

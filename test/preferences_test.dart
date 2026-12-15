@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_tuner/main.dart';
+import 'support/settings.dart';
 
 /// The app persists the concert pitch and instrument, and restoring them is
 /// easy to break silently — nothing else in the UI would look wrong.
@@ -19,6 +20,7 @@ void main() {
     await tester.pumpWidget(const TunerApp());
     await tester.pumpAndSettle();
 
+    await openTunerSettings(tester);
     expect(find.text('A4: 432.0 Hz'), findsOneWidget);
     expect(find.text('Ukulele'), findsOneWidget);
     // Ukulele is a four-string instrument, so the guitar's six indicators
@@ -35,8 +37,51 @@ void main() {
     await tester.pumpWidget(const TunerApp());
     await tester.pumpAndSettle();
 
+    await openTunerSettings(tester);
     expect(find.text('A4: 440.0 Hz'), findsOneWidget);
     expect(find.text('Guitar'), findsOneWidget);
+  });
+
+  testWidgets('reset restores and persists the settings defaults',
+      (tester) async {
+    const customStrings = ['C2', 'G2', 'D3', 'A3'];
+    SharedPreferences.setMockInitialValues({
+      'flutter.a4_frequency': 432.0,
+      'flutter.instrument_name': 'cello',
+      'flutter.tuning_id': 'custom',
+      'flutter.custom_strings': customStrings,
+      'flutter.in_tune_cents': 10,
+      'flutter.detector': 'mpm',
+      'flutter.temperament': 'vallotti',
+      'flutter.referenceTone': 'triangle',
+      'flutter.transcription_model': 'humming',
+    });
+    tester.view.physicalSize = const Size(795, 650);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(const TunerApp());
+    await tester.pumpAndSettle();
+    await openTunerSettings(tester);
+    expect(find.text('A4: 432.0 Hz'), findsOneWidget);
+    expect(find.text('Humming / singing'), findsOneWidget);
+
+    await tester.tap(find.text('Reset to defaults'));
+    await tester.pumpAndSettle();
+
+    expect(tester.widget<Slider>(find.byType(Slider)).value, 440.0);
+    expect(find.text('±5¢'), findsOneWidget);
+    expect(find.text('Guitar'), findsOneWidget);
+    expect(find.text('Equal'), findsOneWidget);
+    expect(find.text('YIN (recommended)'), findsOneWidget);
+    expect(find.text('Sine'), findsOneWidget);
+    expect(find.text('Basic Pitch (built-in)'), findsOneWidget);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getDouble('a4_frequency'), 440.0);
+    expect(prefs.getString('detector'), 'yin');
+    expect(prefs.getInt('in_tune_cents'), isNull);
+    expect(prefs.getStringList('custom_strings'), customStrings);
   });
 
   testWidgets('restores a saved detector choice', (tester) async {
@@ -50,6 +95,7 @@ void main() {
     await tester.pumpWidget(const TunerApp());
     await tester.pumpAndSettle();
 
+    await openTunerSettings(tester);
     expect(find.text('MPM (more sensitive)'), findsOneWidget);
   });
 
@@ -67,6 +113,7 @@ void main() {
     await tester.pumpWidget(const TunerApp());
     await tester.pumpAndSettle();
 
+    await openTunerSettings(tester);
     expect(find.text('YIN (recommended)'), findsOneWidget);
   });
 
@@ -87,6 +134,7 @@ void main() {
     await tester.pumpWidget(const TunerApp());
     await tester.pumpAndSettle();
 
+    await openTunerSettings(tester);
     expect(find.text('Ukulele'), findsOneWidget);
   });
 
@@ -103,6 +151,7 @@ void main() {
     await tester.pumpWidget(const TunerApp());
     await tester.pumpAndSettle();
 
+    await openTunerSettings(tester);
     expect(find.text('Cello'), findsOneWidget);
   });
 }

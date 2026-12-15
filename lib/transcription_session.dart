@@ -12,24 +12,29 @@ import 'transcription_backend.dart';
 /// cleanup; platform start/stop calls themselves are serialized. Restarting
 /// capture therefore also resets the backend's note-tracking history.
 ///
-/// Inference futures are deliberately not awaited during cleanup: some
-/// backends kill their worker without completing an outstanding inference.
-/// Its eventual answer, if any, belongs to its original generation only.
+/// Ordinary cleanup does not wait for inference. An explicit take finish
+/// can briefly drain pending and buffered windows for review.
 class TranscriptionSession {
   TranscriptionSession({
     required TranscriptionBackend backend,
     required void Function(TranscriptionResult) onResult,
     required void Function(Object) onError,
     void Function()? onChanged,
+    bool Function()? wantsBasicPitchTrace,
+    bool Function()? wantsBasicPitchNoteHeads,
   })  : _backend = backend,
         _onResult = onResult,
         _onError = onError,
-        _onChanged = onChanged;
+        _onChanged = onChanged,
+        _wantsBasicPitchTrace = wantsBasicPitchTrace,
+        _wantsBasicPitchNoteHeads = wantsBasicPitchNoteHeads;
 
   TranscriptionBackend _backend;
   final void Function(TranscriptionResult) _onResult;
   final void Function(Object) _onError;
   final void Function()? _onChanged;
+  final bool Function()? _wantsBasicPitchTrace;
+  final bool Function()? _wantsBasicPitchNoteHeads;
 
   /// Includes a backend whose start or stop failed: retain ownership until
   /// a later cleanup actually succeeds, rather than starting a second model.
@@ -40,7 +45,8 @@ class TranscriptionSession {
   bool _ready = false;
   bool _disposed = false;
   int _generation = 0;
-  Object? _inference;
+  Future<TranscriptionResult>? _inference;
+  Completer<TranscriptionResult?>? _cancelDrain;
 
   TranscriptionBackend get backend => _backend;
   bool get enabled => _enabled;
@@ -68,15 +74,66 @@ class TranscriptionSession {
     return _schedule();
   }
 
-  Future<void> _schedule() {
+  Future<void> _schedule({Future<void> Function(int)? beforeStop}) {
+    _abortDrain();
     final request = ++_generation;
     final target = _backend;
     final shouldRun = _enabled && _captureActive;
     _ready = false;
     _inference = null;
     _onChanged?.call();
-    _operations = _operations.then((_) => _apply(request, target, shouldRun));
+    _operations = _operations.then((_) async {
+      if (_isCurrent(request) && beforeStop != null) await beforeStop(request);
+      await _apply(request, target, shouldRun);
+    });
     return _operations;
+  }
+
+  /// Stops live publication immediately and drains [windows] in capture
+  /// order within one budget. [onArchived] receives the window index, or
+  /// null for the result of the inference already in flight.
+  Future<void> finishCapture({
+    required List<Float64List> windows,
+    required void Function(TranscriptionResult, int? index) onArchived,
+    Duration budget = const Duration(seconds: 3),
+  }) {
+    if (!_captureActive || !_ready) return setCaptureActive(false);
+    final pending = _inference;
+    if (pending == null && windows.isEmpty) return setCaptureActive(false);
+    final target = _backend;
+    final cancel = Completer<TranscriptionResult?>();
+    _captureActive = false;
+    final operation = _schedule(beforeStop: (request) async {
+      final clock = Stopwatch()..start();
+      Future<bool> archive(Future<TranscriptionResult> work, int? index) async {
+        final result =
+            await Future.any<TranscriptionResult?>([work, cancel.future])
+                .timeout(budget - clock.elapsed, onTimeout: () => null);
+        if (result == null || !_isCurrent(request)) return false;
+        onArchived(result, index);
+        return true;
+      }
+
+      try {
+        if (pending != null && !await archive(pending, null)) return;
+        for (var index = 0; index < windows.length; index++) {
+          if (!_isCurrent(request) || clock.elapsed >= budget) return;
+          final work = _transcribe(target, windows[index]);
+          if (work == null || !await archive(work, index)) return;
+        }
+      } catch (_) {
+        // The review keeps its prior coverage if the final inference fails.
+      } finally {
+        if (identical(_cancelDrain, cancel)) _cancelDrain = null;
+      }
+    });
+    _cancelDrain = cancel;
+    return operation;
+  }
+
+  void _abortDrain() {
+    _cancelDrain?.complete(null);
+    _cancelDrain = null;
   }
 
   bool _isCurrent(int request) => !_disposed && request == _generation;
@@ -153,23 +210,32 @@ class TranscriptionSession {
 
     final Future<TranscriptionResult>? pending;
     try {
-      pending = target.transcribe(window);
+      pending = _transcribe(target, window);
     } catch (error) {
       _inferenceFailed(request, target, error);
       return false;
     }
     if (pending == null) return false;
 
-    final inference = Object();
-    _inference = inference;
+    _inference = pending;
     unawaited(pending.then<void>((result) {
-      if (identical(_inference, inference)) _inference = null;
+      if (identical(_inference, pending)) _inference = null;
       if (_canPublish(request, target)) _onResult(result);
     }, onError: (Object error, StackTrace stack) {
-      if (identical(_inference, inference)) _inference = null;
+      if (identical(_inference, pending)) _inference = null;
       _inferenceFailed(request, target, error);
     }));
     return true;
+  }
+
+  Future<TranscriptionResult>? _transcribe(
+      TranscriptionBackend target, Float64List window) {
+    if (target is BasicPitchTraceBackend) {
+      return target.transcribe(window,
+          includeActivations: _wantsBasicPitchTrace?.call() == true,
+          includeNoteHeads: _wantsBasicPitchNoteHeads?.call() == true);
+    }
+    return target.transcribe(window);
   }
 
   void _inferenceFailed(
@@ -186,6 +252,7 @@ class TranscriptionSession {
   /// worker. No state notifications or error callbacks follow disposal.
   Future<void> dispose() {
     if (_disposed) return _operations;
+    _abortDrain();
     _disposed = true;
     _enabled = false;
     _captureActive = false;

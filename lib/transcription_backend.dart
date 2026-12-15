@@ -57,3 +57,10 @@ abstract class TranscriptionBackend {
   /// drop rather than accumulate.
   Future<TranscriptionResult>? transcribe(Float64List window);
 }
+
+/// Runtime that can return all three Basic Pitch heads on request.
+abstract class BasicPitchTraceBackend implements TranscriptionBackend {
+  @override
+  Future<TranscriptionResult>? transcribe(Float64List window,
+      {bool includeActivations = false, bool includeNoteHeads = false});
+}

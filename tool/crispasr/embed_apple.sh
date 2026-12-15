@@ -13,12 +13,6 @@
 # `flutter run` keeps working.
 set -euo pipefail
 
-XCF="${SRCROOT}/../tool/crispasr/apple/crispasr.xcframework"
-if [ ! -d "$XCF" ]; then
-  echo "note: CrispASR not fetched (tool/crispasr/build.sh apple) — models will be unavailable"
-  exit 0
-fi
-
 case "${PLATFORM_NAME}" in
   iphoneos) SLICE=ios-arm64 ;;
   iphonesimulator) SLICE=ios-arm64_x86_64-simulator ;;
@@ -26,7 +20,17 @@ case "${PLATFORM_NAME}" in
   *) echo "note: no CrispASR slice for ${PLATFORM_NAME}"; exit 0 ;;
 esac
 
+XCF="${SRCROOT}/../tool/crispasr/apple/crispasr.xcframework"
 SRC="$XCF/$SLICE/crispasr.framework"
+if [ ! -d "$SRC" ]; then
+  if [ "${CRISPTUNER_REQUIRE_CRISPASR:-0}" = 1 ]; then
+    echo "error: Missing CrispASR slice $SLICE. Run tool/crispasr/build.sh apple."
+    exit 1
+  fi
+  echo "note: CrispASR slice $SLICE unavailable (tool/crispasr/build.sh apple)"
+  exit 0
+fi
+
 DEST="${TARGET_BUILD_DIR}/${FRAMEWORKS_FOLDER_PATH}"
 mkdir -p "$DEST"
 rm -rf "$DEST/crispasr.framework"
