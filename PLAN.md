@@ -340,3 +340,133 @@ independently observed; physical 44.1/48 kHz capture is unqualified; the
 general streaming band-limited converter, explicit discontinuity/tail
 accounting and PCM byte-boundary handling are still open. Full timed events
 and final archival flushing belong to CT-08. CT-01 has not started yet.
+
+---
+
+# Vocal practice, karaoke and shared pitch core (CT-15–CT-24)
+
+Added 2026-12-17. This extends CT-00–CT-14, rather than replacing Practice
+Studio or introducing a duplicate pitch-engine roadmap. The objective is
+responsive, offline vocal practice and original karaoke-style pitch/timing
+assessment, with reusable components for CometBeat, CrispAudio and, where
+appropriate, CrispASR and Brickwright. The existing tuner and instrument
+practice modes must not regress. All new milestones below are planned; no
+accuracy, latency, license or deployment gate is claimed complete here.
+
+## Baseline and rationale
+
+- Reuse the MIT-licensed Flutter-free Dart core, FFT-YIN (default), MPM,
+  SWIPE′-like detector, greedy pYIN with note-state HMM, overlap-correlation
+  refinement, and gap-reset median filter. Do not copy GPL implementations
+  or reimplement these algorithms simply for karaoke. Preserve the existing
+  detector choices, calibration, temperament and instrument coverage.
+- The current capture contract is PCM16 at 44.1 kHz, with 4096-sample windows
+  (92.9 ms) and 1024-sample hops (23.2 ms); five accepted frames of median
+  smoothing with gap reset stabilize the tuner but are not necessarily
+  suitable for live singing. CT-00 must resolve rate, discontinuity and
+  resampling issues first. Keep capture time, inference time and display
+  time distinct.
+- [Benchmark report](bench/REPORT.md), §§38–39: on 180 GuitarSet solo
+  files, refined release YIN gives 71.98% RPA, 80.80% held-note RPA, 0.59%
+  octave errors, 2.05-cent median absolute held-note error and 107 ms median
+  first-correct response on isolated plucks. The release pYIN-note option
+  gives 71.84%, 89.22%, 0.77%, 2.20 cents and 139 ms, respectively. Neither
+  dominates every metric; the latency figures are harness response times,
+  not physical microphone-to-screen measurements. The earlier overlap
+  refinement reduced held-note p90 error from 7.70 to 6.45 cents.
+- Selected steady MUSERC cello takes show 99.7% frame coverage and
+  0.44-cent p90 needle jitter, not independently established absolute
+  pitch accuracy. Guitar/cello results do not establish singing accuracy.
+- The existing harness already compares CometBeat's Flutter-free engines
+  (WORLD DIO, pYIN, HMM, FCPE, RMVPE) as well as CREPE, PESTO and FCNF0++.
+  In §35.6's matched 40-file GuitarSet solo subset FCPE achieves 90.80%
+  RPA, 0.41% octave errors and 3.35-cent median error, but 60.61% false
+  alarms on unvoiced reference frames with its tested configuration. Do
+  not treat that subset as directly comparable to the 180-file release
+  benchmark, or mistake coverage for calibrated voicing confidence.
+- The same report measured FCPE at roughly 0.60× audio duration and 1.2 GB
+  peak RSS in pure Dart; RMVPE at roughly 2.4× and much higher RAM in pure
+  Dart (up to 16.68 GB on GuitarSet), versus 0.133× and 1.2 GB with native
+  ONNX Runtime in a separate RMVPE test (§§35, 37). These are measured
+  workload/runtime-specific ratios, not streaming/mobile guarantees.
+  Prefer bounded chunks and verify boundary parity before enabling heavier
+  models. CometBeat already has FCPE/RMVPE paths; reuse rather than fork.
+- SwiftF0 remains the tiny neural candidate already scoped in CT-07;
+  benchmark its actual checkpoint, front end, confidence and lookahead
+  rather than assuming high throughput means low algorithmic latency.
+  CREPE/FCPE are candidate research arms too. Basic Pitch and existing
+  CrispASR transcription are useful for note/onset evidence and editable
+  charts, not substitutes for continuous measured F0.
+- The original PS2 karaoke game's exact proprietary pitch estimator and
+  scoring formula are not established. Deliver independently designed
+  pitch/timing functionality and original visuals, not a reconstruction
+  of proprietary code, assets, charts or interface.
+
+## Proposed operating profiles
+
+| Profile | Window / hop at 44.1 kHz | Smoothing / model | Purpose |
+|---|---|---|---|
+| Precision tuner (unchanged) | 4096 / 1024 | Refined FFT-YIN default, existing 5-frame median and alternatives | Stable cents, including low instruments |
+| Vocal live (experimental) | 1024–2048 / 256–512, adaptive longer window on low voices | YIN/MPM candidates; raw or short gap-aware smoothing | Responsive feedback; target 30–60 ms algorithmic response where feasible |
+| Vocal retrospective | Backend-dependent, timestamp-aligned chunks | pYIN/HMM, SwiftF0/FCPE/RMVPE candidates; separate continuous contour | Robust assessment and boundary correction |
+
+These windows and latency targets are experiment settings, not measured
+improvements. At 44.1 kHz they span approximately 23–46 ms with 5.8–11.6 ms
+hops. Validate bass voices and short notes; do not constrain an estimator
+to the expected melody or silently fold its octave. Octave equivalence is
+an explicit scoring policy only, never a modification of measured pitch.
+
+## Scoped deliverables and definitions of done
+
+| ID | Status | Scope / definition of done |
+|---|---|---|
+| CT-15 | [ ] | **Vocal low-latency profile.** Parameterize the exact-hop scheduler and detector range without changing the tuner default. Benchmark YIN/MPM with short and adaptive windows, raw versus 1–3-frame gap-aware smoothing, low voices, attacks, rests, vibrato and fast transitions. Pass 44.1/48 kHz, callback partition, sample-time and reset tests; report first-correct response and physical microphone-to-display p50/p95. Aim for 30–60 ms algorithmic response on supported voice ranges; document measured trade-offs and fallback for low F0, without claiming the target met from window length alone. |
+| CT-16 | [ ] | **Singing qualification corpus.** Extend the existing reproducible harness with independently referenced solo vocals, accompanied vocals, silence, synthetic known-F0 glides/vibrato, low/high voices, clipping and noise. Evaluate MIR-1K, MedleyDB/MDB-stem-synth, VocalSet or comparable corpora only after checking intended use and rights. Split by singer/song, separate development from held-out tests; do not commit restricted audio. Publish aligned RPA/RCA, fine cents error, gross/octave errors, voicing recall/false alarms, note F1 with onset/offset, latency, CPU and peak RSS. Record exact dataset/model/runtime versions and configuration; retain instrument regression runs. |
+| CT-17 | [ ] | **Hybrid detection and voicing.** Extend CT-07, not another model stack: compare causal YIN/MPM and existing pYIN/HMM with optional SwiftF0 (prefer existing Dart ONNX if practical), CREPE, FCPE and RMVPE via existing CometBeat/CrispASR/native ONNX paths where suitable. Calibrate confidence and test FCPE thresholds, RMS/periodicity gates and note-state masks on held-out vocals. Compare neural-guided continuous DSP refinement against unmodified estimators; retain disagreement/unknown states and timestamp delayed corrections. Publish accuracy, false-credit rate, lookahead and bounded resource measurements against the DSP baseline; ship only licensed candidates with a demonstrated use-case gain. |
+| CT-18 | [ ] | **Accompaniment leakage.** Evaluate headphone and speaker playback, room impulse responses, backing-only input, competing voices and microphone clipping. Use known playback reference for optional aligned echo/leakage suppression or separation; distinguish a singer from matching backing vocals. Do not apply speech-oriented DSP by default without music tests. Report leakage-only false-credit, true-vocal recall, latency and singer pitch bias at controlled SNRs; fail closed on missing/uncertain evidence. Include fixtures for pause, seek and changed playback/device latency. |
+| CT-19 | [ ] | **Fixed-timeline vocal scoring.** Build a pure-Dart deterministic consumer of CT-01 frames and CT-02/03 events, using CT-05/11 assessment primitives but a fixed song playback clock rather than unbounded tempo warping. Score independent pitch, rhythm, voiced coverage and note-duration components, configurable cents/time tolerance and optional per-song octave equivalence. Account for input/output latency, missing data, rests and interruptions; allow provisional feedback then bounded final correction. Tests cover exact/sharp/flat/wrong/octave notes, silence, backing-only, early/late, short/missed notes, rate changes, seek/pause and callback partition. Scores must be bounded, reproducible and never award full points for absent or uncertain frames. |
+| CT-20 | [ ] | **Chart interoperability.** Extend CT-09 with independently implemented UltraStar-compatible text chart parsing and writing alongside MIDI/MusicXML; document supported syntax, BPM/beat/time offsets, note types, lyrics, player lanes, rests and encoding. Use original/generated fixtures; round-trip timing and pitch, reject malformed or oversized input, and keep source media/lyrics external. Verify format compatibility without importing GPL game code or assets. |
+| CT-21 | [ ] | **Editable automatic melody charts.** Use optional existing FCPE/RMVPE/SwiftF0 candidate paths to extract vocal contours, with Basic Pitch/CrispASR onset and note-event evidence (CT-08), optional separation and explicit manual correction. Preserve raw contour, confidence and continuous pitch bends independently from quantized note charts. Export via CT-09/20. Bench held-out vocal mixtures for melody selection, onset/offset F1, timing, manual correction burden and bounded resources; no claim of automatic lyric alignment unless independently validated. Only analyze media the user may use; do not distribute copyrighted charts, lyrics or backing tracks without rights. |
+| CT-22 | [ ] | **Duets and independent inputs.** Multi-microphone capture and per-singer scheduler, state, latency calibration and scorer; use independent device streams or explicitly mapped channels, not a single monophonic contour for two singers. Test simultaneous pitches, unison, cross-talk, input loss, device changes, and independent pause/stop. A player's silence or another player's singing must not earn that player points. Document supported platform/device combinations and shared-microphone limitations. |
+| CT-23 | [ ] | **Shared Flutter-free pitch package.** Extract/reuse the existing detector, refinement, voicing, sample scheduler, timestamped frame/event contracts and applicable score primitives in a versioned MIT-compatible Dart package/module agreed with CometBeat. Keep UI/audio capture and native model adapters outside the core. Replace synchronized source copies only after parity tests with existing app/bench paths; both consumers compile/run against pinned versions and CI detects API drift. Document a language-neutral timestamped interchange contract for CrispAudio/CrispASR, and optional backend capabilities; no mandatory native or neural dependency. |
+| CT-24 | [ ] | **Portable native/embedded option.** Only after profiling, evaluate C or Rust ports of the shared DSP contract for SIMD, WebAssembly and Brickwright (RP2040/RP2350, ESP32-S3, appropriate STM32; constrained AVR only if measured feasible). Prefer existing permissive FFT implementations, fixed-point where necessary, bounded ring buffers and no inference work on the audio callback. Compare output to Dart on common test vectors, CPU/RAM, deadline misses and latency on representative devices. Optional SwiftF0 quantization/native inference (including ggml where justified) requires operator, weights, quantization accuracy and peak activation-memory parity tests; do not promise a model on a microcontroller until demonstrated. |
+
+## Coordination, licensing and release gates
+
+- **CrispTuner** owns the precision/practice reference path and regression
+  corpus; **CometBeat** is the proposed karaoke/transcription consumer and
+  already has several complementary engines; **CrispASR** supplies optional
+  native model inference where supported; **CrispAudio** consumes timestamped
+  contours/events for editing and analysis; **Brickwright** is an optional
+  embedded consumer. Agree API ownership and versioning before extraction.
+  This section proposes cross-repository interfaces, not completed changes
+  or commitments in the other repositories.
+- Preserve CT-00–14's offline, opt-in recording and local privacy policy.
+  New karaoke functionality must not require recording, a model download,
+  accounts, network access, GPU or Python. Optional weights are separately
+  downloaded/verified only with consent; no raw audio upload.
+- Before adopting or redistributing any dependency or checkpoint, record
+  exact revision/hash, source-code license, separate model-weight terms,
+  training/evaluation-data restrictions where applicable, transitive
+  dependencies and required notices. Accept MIT/BSD/Apache-2.0 and other
+  expressly approved terms (including MPL only where policy permits);
+  exclude GPL/LGPL and noncommercial/research-only artifacts from the
+  production path. Audit any historically vendored code provenance too.
+  MIT code alone does not establish a model's redistribution rights.
+- Keep the strict existing tuner qualification unchanged. Establish a
+  separate karaoke acceptance baseline with CT-16: publish pitch/voicing
+  quality by voice range and accompaniment level, timing and score
+  reproducibility, p50/p95 end-to-end delay, memory and CPU, runtime
+  parity and physical-device evidence. Regression gates include no score
+  inflation during silence/backing-only input, no timestamp drift,
+  no missed audio without explicit discontinuity, and bounded storage.
+  Set numerical held-out quality thresholds before tuning parameters and
+  record both failures and successes in the benchmark report.
+- Implementation order: complete CT-00 and CT-01 first; share the frame
+  contract early (CT-23 design), then CT-15/16, CT-02/03/05/11 and CT-19
+  for a useful model-free baseline. Qualify CT-17/18 concurrently as
+  experiments; CT-20/21 reuse CT-08/09, CT-22 follows stable capture and
+  scoring. Finish package extraction and optional CT-24 after profiling.
+  Do not postpone the existing solo-cello Practice Studio for optional
+  neural or embedded work. Update milestone status only with implementation
+  links and explicit acceptance evidence.
